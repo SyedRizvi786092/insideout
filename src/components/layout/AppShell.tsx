@@ -16,10 +16,12 @@ export default function AppShell({ children }: AppShellProps) {
     !HEADER_HIDDEN_ROUTES.includes(location.pathname) &&
     !PAGE_OWN_HEADER_PATTERN.test(location.pathname);
 
+  const isFullscreenPage = PAGE_OWN_HEADER_PATTERN.test(location.pathname);
+
   return (
     <div className="min-h-dvh flex flex-col bg-gray-950 text-gray-100">
       <Header />
-      <main className={`flex-1 ${hasHeader ? 'pt-14' : ''} pb-16 overflow-y-auto`}>
+      <main className={`flex-1 ${hasHeader ? 'pt-14' : ''} ${!isFullscreenPage ? 'pb-16' : ''} overflow-y-auto`}>
         {children ?? <Outlet />}
       </main>
       <BottomNav />
