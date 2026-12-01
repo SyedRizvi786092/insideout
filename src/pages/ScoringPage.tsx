@@ -407,15 +407,11 @@ export default function ScoringPage() {
     getAllPlayers().then(setDbPlayers).catch(() => {});
   }, []);
 
-  // Show init modal when match is in Setup state or has no players
+  // Show init modal ONLY when match is in Setup state (before first ball).
+  // Do NOT use !match.striker here — that would reopen this modal after every wicket.
   useEffect(() => {
     if (match && !loading) {
-      const needsInit =
-        match.status === MatchStatus.Setup ||
-        !match.striker ||
-        !match.nonStriker ||
-        !match.currentBowler;
-      setShowInitModal(needsInit);
+      setShowInitModal(match.status === MatchStatus.Setup);
     }
   }, [match, loading]);
 
@@ -1041,12 +1037,11 @@ export default function ScoringPage() {
       </Drawer.Root>
 
       {/* Wicket Modal */}
-      <Drawer.Root open={showWicketModal} onOpenChange={(open) => !open && toggleWicketModal()}>
-        <Drawer.Portal>
-          <Drawer.Overlay className="fixed inset-0 bg-black/70 z-40" />
-          <Drawer.Content className="fixed bottom-0 left-0 right-0 bg-gray-900 rounded-t-2xl p-5 z-50 max-h-[92dvh] overflow-y-auto">
+      {showWicketModal && (
+        <div className="fixed inset-0 bg-black/70 z-50 flex items-end">
+          <div className="w-full bg-gray-900 rounded-t-2xl p-5 max-h-[92dvh] overflow-y-auto">
             <div className="mx-auto w-12 h-1 rounded-full bg-gray-700 mb-4" />
-            <Drawer.Title className="text-lg font-bold mb-4">How was the batter out?</Drawer.Title>
+            <h2 className="text-lg font-bold mb-4">How was the batter out?</h2>
 
             {/* Dismissal type chips */}
             <div className="flex flex-wrap gap-2 mb-4">
@@ -1177,17 +1172,16 @@ export default function ScoringPage() {
             >
               Confirm Wicket
             </button>
-          </Drawer.Content>
-        </Drawer.Portal>
-      </Drawer.Root>
+          </div>
+        </div>
+      )}
 
       {/* New Batsman Modal */}
-      <Drawer.Root open={showNewBatsmanModal} onOpenChange={(open) => !open && toggleNewBatsmanModal()}>
-        <Drawer.Portal>
-          <Drawer.Overlay className="fixed inset-0 bg-black/70 z-40" />
-          <Drawer.Content className="fixed bottom-0 left-0 right-0 bg-gray-900 rounded-t-2xl p-5 z-50 max-h-[92dvh] overflow-y-auto">
+      {showNewBatsmanModal && (
+        <div className="fixed inset-0 bg-black/70 z-50 flex items-end">
+          <div className="w-full bg-gray-900 rounded-t-2xl p-5 max-h-[92dvh] overflow-y-auto">
             <div className="mx-auto w-12 h-1 rounded-full bg-gray-700 mb-4" />
-            <Drawer.Title className="text-lg font-bold mb-4">New Batsman</Drawer.Title>
+            <h2 className="text-lg font-bold mb-4">New Batsman</h2>
             <div className="mb-3">
               <PlayerNameInput
                 value={newPlayerName}
@@ -1222,9 +1216,9 @@ export default function ScoringPage() {
             >
               Confirm Batsman
             </button>
-          </Drawer.Content>
-        </Drawer.Portal>
-      </Drawer.Root>
+          </div>
+        </div>
+      )}
 
       {/* New Bowler Modal */}
       <Drawer.Root open={showNewBowlerModal} onOpenChange={(open) => !open && toggleNewBowlerModal()}>
