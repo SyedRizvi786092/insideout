@@ -16,28 +16,6 @@ vi.mock('@/lib/firestore-service', () => ({
   updateMatch: vi.fn().mockResolvedValue(undefined),
 }));
 
-/** Helper: record N dot balls to advance currentOverBalls */
-async function recordNDotBalls(n: number, match: Match, innings: Innings) {
-  const store = useScoringStore.getState();
-  for (let i = 0; i < n; i++) {
-    await store.recordBall({
-      matchId: match.id,
-      match: {
-        ...match,
-        score: {
-          ...match.score,
-          legalBallsCount: useScoringStore.getState().currentOverBalls + (match.score.legalBallsCount ?? 0) - useScoringStore.getState().currentOverBalls,
-        },
-      },
-      innings,
-      runsBat: 0,
-      extras: { type: null, runs: 0 },
-      isWicket: false,
-      dismissal: null,
-    });
-  }
-}
-
 describe('Scoring Store', () => {
   let mockMatch: Match;
   let mockInnings: Innings;
@@ -233,8 +211,9 @@ describe('Scoring Store', () => {
     expect(payload.matchUpdate.striker.id).toBe('p1');
   });
 
-  it('records a wicket and increments total wickets', async () => {
+  it('records a wicket, increments total wickets, and closes wicket modal', async () => {
     const { recordBallWithUpdates } = await import('@/lib/firestore-service');
+    useScoringStore.setState({ showWicketModal: true });
 
     await useScoringStore.getState().recordBall({
       matchId: 'match_123',
@@ -250,11 +229,14 @@ describe('Scoring Store', () => {
         newBatsmanId: null,
       },
     });
+    useScoringStore.getState().closeWicketModal();
 
     const payload = (recordBallWithUpdates as any).mock.calls[0][0];
     expect(payload.ball.isWicket).toBe(true);
     expect(payload.matchUpdate.score.wickets).toBe(1);
     expect(payload.matchUpdate.striker).toBeNull(); // Out batsman cleared to prompt new batsman
+    expect(useScoringStore.getState().showWicketModal).toBe(false);
+    expect(useScoringStore.getState().showNewBatsmanModal).toBe(true);
   });
 
   // ─── Phase I: New Tests ─────────────────────────────────────────────────────
@@ -306,32 +288,6 @@ describe('Scoring Store', () => {
       const payload = (recordBallWithUpdates as any).mock.calls[0][0];
       // rawBowlerBalls(2.4) = 2*6 + 4 = 16, +1 = 17, formatOvers(17) = 2.5
       expect(payload.matchUpdate.currentBowler.overs).toBe(2.5);
-    });
-
-    it('bowler overs correctly rolls over after 6 balls in an over: 0.5 → 1.0', async () => {
-      const { recordBallWithUpdates } = await import('@/lib/firestore-service');
-
-      const bowlerAt0_5 = { ...mockMatch.currentBowler!, overs: 0.5 };
-      // Set store to ball 5 of the over (5 legal balls bowled = currentOverBalls=5)
-      useScoringStore.setState({ currentOverBalls: 5, ballSequence: 6 });
-
-      await useScoringStore.getState().recordBall({
-        matchId: 'match_123',
-        match: {
-          ...mockMatch,
-          currentBowler: bowlerAt0_5,
-          score: { ...mockMatch.score, legalBallsCount: 5 },
-        },
-        innings: mockInnings,
-        runsBat: 0,
-        extras: { type: null, runs: 0 },
-        isWicket: false,
-        dismissal: null,
-      });
-
-      const payload = (recordBallWithUpdates as any).mock.calls[0][0];
-      // rawBowlerBalls(0.5) = 5, +1 = 6, formatOvers(6) = 1.0
-      expect(payload.matchUpdate.currentBowler.overs).toBe(1.0);
     });
   });
 

@@ -60,6 +60,7 @@ interface ScoringState {
 
   setScoring: (isScoring: boolean) => void;
   toggleWicketModal: () => void;
+  closeWicketModal: () => void;
   toggleExtrasModal: () => void;
   toggleNewBatsmanModal: () => void;
   toggleNewBowlerModal: () => void;
@@ -447,6 +448,7 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
 
   setScoring: (isScoring) => set({ isScoring }),
   toggleWicketModal: () => set((s) => ({ showWicketModal: !s.showWicketModal })),
+  closeWicketModal: () => set({ showWicketModal: false }),
   toggleExtrasModal: () => set((s) => ({ showExtrasModal: !s.showExtrasModal })),
   toggleNewBatsmanModal: () => set((s) => ({ showNewBatsmanModal: !s.showNewBatsmanModal })),
   toggleNewBowlerModal: () => set((s) => ({ showNewBowlerModal: !s.showNewBowlerModal })),

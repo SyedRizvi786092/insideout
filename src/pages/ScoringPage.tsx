@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { Drawer } from 'vaul';
-import { ArrowLeft, Share2, Undo2, UserMinus, ArrowLeftRight } from 'lucide-react';
+import { ArrowLeft, Share2, Undo2, UserMinus, ArrowLeftRight, X } from 'lucide-react';
 import { useMatchStore } from '@/stores/matchStore';
 import { useScoringStore } from '@/stores/scoringStore';
 import { useAuthStore } from '@/stores/authStore';
@@ -370,6 +370,7 @@ export default function ScoringPage() {
     showNewBatsmanModal,
     showNewBowlerModal,
     toggleWicketModal,
+    closeWicketModal,
     toggleNewBatsmanModal,
     toggleNewBowlerModal,
     clearPendingNewBowler,
@@ -392,6 +393,7 @@ export default function ScoringPage() {
   const [runsBefore, setRunsBefore] = useState(0);
 
   const [scoringError, setScoringError] = useState('');
+  const [isSubmittingWicket, setIsSubmittingWicket] = useState(false);
   const [newPlayerName, setNewPlayerName] = useState('');
   const [newBowlerName, setNewBowlerName] = useState('');
   const [dbPlayers, setDbPlayers] = useState<Player[]>([]);
@@ -542,10 +544,11 @@ export default function ScoringPage() {
   };
 
   const submitWicket = async () => {
-    if (!isReady) return;
+    if (!isReady || isSubmittingWicket) return;
     // For non-RunOut: striker is always out (batsmanOutId already set to striker.id in useEffect)
     // For RunOut: batsmanOutId comes from the "Who is out?" selector
     const actualRunsBat = wicketType === WicketType.RunOut ? runsBefore : 0;
+    setIsSubmittingWicket(true);
     try {
       await recordBall({
         matchId: match.id,
@@ -563,8 +566,10 @@ export default function ScoringPage() {
       });
     } catch (err: any) {
       setScoringError(err.message || 'Failed to record wicket');
+    } finally {
+      setIsSubmittingWicket(false);
     }
-    toggleWicketModal();
+    closeWicketModal();
     setFielderName('');
     setWicketType(WicketType.Bowled);
   };
@@ -1038,10 +1043,28 @@ export default function ScoringPage() {
 
       {/* Wicket Modal */}
       {showWicketModal && (
-        <div className="fixed inset-0 bg-black/70 z-50 flex items-end">
+        <div
+          className="fixed inset-0 bg-black/70 z-50 flex items-end"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSubmittingWicket) {
+              closeWicketModal();
+            }
+          }}
+        >
           <div className="w-full bg-gray-900 rounded-t-2xl p-5 max-h-[92dvh] overflow-y-auto">
             <div className="mx-auto w-12 h-1 rounded-full bg-gray-700 mb-4" />
-            <h2 className="text-lg font-bold mb-4">How was the batter out?</h2>
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg font-bold">How was the batter out?</h2>
+              <button
+                type="button"
+                onClick={closeWicketModal}
+                disabled={isSubmittingWicket}
+                aria-label="Close wicket modal"
+                className="p-1.5 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 transition-colors disabled:opacity-40"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
 
             {/* Dismissal type chips */}
             <div className="flex flex-wrap gap-2 mb-4">
@@ -1167,10 +1190,10 @@ export default function ScoringPage() {
 
             <button
               onClick={submitWicket}
-              disabled={wicketType === WicketType.RunOut && !batsmanOutId}
+              disabled={isSubmittingWicket || (wicketType === WicketType.RunOut && !batsmanOutId)}
               className="w-full bg-red-600 hover:bg-red-700 text-white font-bold py-4 rounded-xl disabled:opacity-40"
             >
-              Confirm Wicket
+              {isSubmittingWicket ? 'Recording Wicket...' : 'Confirm Wicket'}
             </button>
           </div>
         </div>
