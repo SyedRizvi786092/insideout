@@ -1,7 +1,7 @@
 # TASK_STATE.md — Cricket Scorer App
 
 ## 1. Current Objective
-Phase 4 — Batches 1–7 complete. Build passes, 53 tests pass. Remaining: Batch 8 & Batch 9.
+Phase 4 — Batches 1–8 complete. Build passes, 56 tests pass. Remaining: Batch 9.
 
 ---
 
@@ -44,13 +44,13 @@ Phase 4 — Batches 1–7 complete. Build passes, 53 tests pass. Remaining: Batc
 - [x] **Batch 5**: Bug #4 (Route consolidation)
 - [x] **Batch 6**: Bugs #6 + #13 (Sticky action bar & universal wicket modal viewport architecture)
 - [x] **Batch 7**: Bug #11 (Overs tab data refresh & dynamic team labels)
-- [ ] **Batch 8**: Bug #12 (Retired hurt player score preservation)
+- [x] **Batch 8**: Bug #12 (Retired hurt player score preservation)
 - [ ] **Batch 9**: Bug #2 (Toss toggle switch)
 
 ---
 
 ## 3. Remaining Work
-- [ ] Complete Phase 4 batches 8 and 9 in sequential micro-batches.
+- [ ] Complete Phase 4 batch 9.
 - [ ] **Deferred Lower-Priority Items** (To be tackled AFTER resolving Phase 4 bugs):
   - [ ] Phase D2–D4: Scorecard collapsible innings panels redesign (Cricbuzz-style), `matchStore` subscription to `innings2`, and passing both innings in `MatchViewPage`.
   - [ ] Phase H2–H3: Google Sign-In linking for anonymous users (`authStore.linkWithGoogle` and banner in `MatchSetupPage`).
@@ -59,7 +59,7 @@ Phase 4 — Batches 1–7 complete. Build passes, 53 tests pass. Remaining: Batc
 ---
 
 ## 4. Exact Next Step
-Proceed to Batch 8 (Bug #12 — Retired hurt player score preservation) after verification of Batch 7.
+Proceed to Batch 9 (Bug #2 — Toss toggle switch) after verification of Batch 8.
 
 ---
 

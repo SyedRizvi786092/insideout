@@ -14,6 +14,7 @@ vi.mock('@/lib/firestore-service', () => ({
   undoBallWithUpdates: vi.fn().mockResolvedValue(undefined),
   getLastBall: vi.fn().mockResolvedValue(null),
   updateMatch: vi.fn().mockResolvedValue(undefined),
+  updateInnings: vi.fn().mockResolvedValue(undefined),
 }));
 
 describe('Scoring Store', () => {
@@ -627,6 +628,158 @@ describe('Scoring Store', () => {
 
       const payload = (recordBallWithUpdates as any).mock.calls[0][0];
       expect(payload.ball.previousState.previousBallId).toBe('ball_existing');
+    });
+  });
+
+  describe('retired hurt score preservation (Bug #12)', () => {
+    it('retireHurt preserves stats, marks battingCard as "retired hurt", and opens new batsman modal', async () => {
+      const { updateMatch, updateInnings } = await import('@/lib/firestore-service');
+      const matchWithRuns: Match = {
+        ...mockMatch,
+        striker: {
+          id: 'p1',
+          name: 'Batsman 1',
+          runs: 24,
+          balls: 15,
+          fours: 3,
+          sixes: 1,
+          strikeRate: 160,
+        },
+      };
+
+      await useScoringStore.getState().retireHurt('match_123', matchWithRuns, 'p1', mockInnings);
+
+      expect(updateMatch).toHaveBeenCalledWith('match_123', {
+        retiredBatsmen: ['p1'],
+        striker: null,
+        nonStriker: mockMatch.nonStriker,
+      });
+      expect(updateInnings).toHaveBeenCalledWith('match_123', 1, {
+        battingCard: [
+          expect.objectContaining({
+            playerId: 'p1',
+            runs: 24,
+            balls: 15,
+            fours: 3,
+            sixes: 1,
+            strikeRate: 160,
+            isOut: false,
+            howOut: 'retired hurt',
+          }),
+        ],
+      });
+      expect(useScoringStore.getState().showNewBatsmanModal).toBe(true);
+    });
+
+    it('bringInBatsman restores a retired hurt batter with their previous runs, balls, boundaries, and SR', async () => {
+      const { updateMatch, updateInnings } = await import('@/lib/firestore-service');
+      const matchWithRetired: Match = {
+        ...mockMatch,
+        striker: null,
+        retiredBatsmen: ['p1'],
+      };
+      const inningsWithRetired: Innings = {
+        ...mockInnings,
+        battingCard: [
+          {
+            playerId: 'p1',
+            playerName: 'Batsman 1',
+            runs: 24,
+            balls: 15,
+            fours: 3,
+            sixes: 1,
+            strikeRate: 160,
+            isOut: false,
+            howOut: 'retired hurt',
+            battingPosition: 1,
+          },
+        ],
+      };
+
+      await useScoringStore.getState().bringInBatsman({
+        matchId: 'match_123',
+        match: matchWithRetired,
+        innings: inningsWithRetired,
+        player: { id: 'p1', name: 'Batsman 1' },
+      });
+
+      expect(updateMatch).toHaveBeenCalledWith(
+        'match_123',
+        expect.objectContaining({
+          striker: {
+            id: 'p1',
+            name: 'Batsman 1',
+            runs: 24,
+            balls: 15,
+            fours: 3,
+            sixes: 1,
+            strikeRate: 160,
+          },
+          retiredBatsmen: [],
+        }),
+      );
+      expect(updateInnings).toHaveBeenCalledWith('match_123', 1, {
+        battingCard: [
+          expect.objectContaining({
+            playerId: 'p1',
+            runs: 24,
+            balls: 15,
+            howOut: 'not out',
+            isOut: false,
+          }),
+        ],
+      });
+    });
+
+    it('bringInBatsman adds a new batter at 0 when not previously in battingCard', async () => {
+      const { updateMatch, updateInnings } = await import('@/lib/firestore-service');
+      const matchWaitingBatter: Match = {
+        ...mockMatch,
+        nonStriker: null,
+      };
+
+      await useScoringStore.getState().bringInBatsman({
+        matchId: 'match_123',
+        match: matchWaitingBatter,
+        innings: mockInnings,
+        player: { id: 'p4', name: 'Batsman 4' },
+      });
+
+      expect(updateMatch).toHaveBeenCalledWith(
+        'match_123',
+        expect.objectContaining({
+          nonStriker: {
+            id: 'p4',
+            name: 'Batsman 4',
+            runs: 0,
+            balls: 0,
+            fours: 0,
+            sixes: 0,
+            strikeRate: 0,
+          },
+          team1: {
+            name: 'Warriors',
+            playerIds: ['p1', 'p2', 'p4'],
+          },
+        }),
+      );
+      expect(updateInnings).toHaveBeenCalledWith('match_123', 1, {
+        battingCard: [
+          ...mockInnings.battingCard,
+          {
+            playerId: 'p4',
+            playerName: 'Batsman 4',
+            runs: 0,
+            balls: 0,
+            fours: 0,
+            sixes: 0,
+            strikeRate: 0,
+            isOut: false,
+            howOut: 'not out',
+            battingPosition: 2,
+          },
+        ],
+      });
     });
   });
 });

@@ -15,6 +15,7 @@ import {
   undoBallWithUpdates,
   getLastBall,
   updateMatch,
+  updateInnings,
 } from '@/lib/firestore-service';
 import {
   calculateRunRate,
@@ -55,7 +56,13 @@ interface ScoringState {
   recordBall: (params: RecordBallParams) => Promise<void>;
   undoLastBall: (matchId: string, match: Match) => Promise<void>;
   startNewOver: () => void;
-  retireHurt: (matchId: string, match: Match, batsmanId: string) => Promise<void>;
+  retireHurt: (matchId: string, match: Match, batsmanId: string, innings?: Innings) => Promise<void>;
+  bringInBatsman: (params: {
+    matchId: string;
+    match: Match;
+    innings: Innings;
+    player: { id: string; name: string };
+  }) => Promise<void>;
   swapBatsmen: (matchId: string, match: Match) => Promise<void>;
 
   setScoring: (isScoring: boolean) => void;
@@ -423,10 +430,14 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
     set({ currentOverBalls: 0, showNewBowlerModal: true });
   },
 
-  retireHurt: async (matchId: string, match: Match, batsmanId: string) => {
-    const retiredBatsmen = [...(match.retiredBatsmen || []), batsmanId];
+  retireHurt: async (matchId: string, match: Match, batsmanId: string, innings?: Innings) => {
+    const existingRetired = match.retiredBatsmen || [];
+    const retiredBatsmen = existingRetired.includes(batsmanId)
+      ? existingRetired
+      : [...existingRetired, batsmanId];
 
     const isStriker = match.striker?.id === batsmanId;
+    const activeBatter = isStriker ? match.striker : match.nonStriker;
     const matchUpdate: Partial<Match> = {
       retiredBatsmen,
       striker: isStriker ? null : match.striker,
@@ -435,7 +446,96 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
 
     await updateMatch(matchId, matchUpdate);
 
+    if (innings) {
+      const updatedCard = innings.battingCard.map((entry) =>
+        entry.playerId === batsmanId
+          ? {
+              ...entry,
+              runs: activeBatter?.runs ?? entry.runs,
+              balls: activeBatter?.balls ?? entry.balls,
+              fours: activeBatter?.fours ?? entry.fours,
+              sixes: activeBatter?.sixes ?? entry.sixes,
+              strikeRate: activeBatter?.strikeRate ?? entry.strikeRate,
+              isOut: false,
+              howOut: 'retired hurt',
+            }
+          : entry,
+      );
+      await updateInnings(matchId, innings.inningsNumber, { battingCard: updatedCard });
+    }
+
     set({ showNewBatsmanModal: true });
+  },
+
+  bringInBatsman: async ({ matchId, match, innings, player }) => {
+    const isStrikerMissing = !match.striker;
+    const existingCard = innings.battingCard.find((b) => b.playerId === player.id);
+    const isReturning = Boolean(existingCard && !existingCard.isOut);
+
+    const activeBatsman =
+      isReturning && existingCard
+        ? {
+            id: existingCard.playerId,
+            name: existingCard.playerName,
+            runs: existingCard.runs,
+            balls: existingCard.balls,
+            fours: existingCard.fours,
+            sixes: existingCard.sixes,
+            strikeRate: existingCard.strikeRate,
+          }
+        : {
+            id: player.id,
+            name: player.name,
+            runs: 0,
+            balls: 0,
+            fours: 0,
+            sixes: 0,
+            strikeRate: 0,
+          };
+
+    const updatedRetired = (match.retiredBatsmen || []).filter((id) => id !== player.id);
+    const battingTeamKey = innings.battingTeam as 'team1' | 'team2';
+    const currentTeamIds = match[battingTeamKey].playerIds;
+    const updatedTeamIds = currentTeamIds.includes(player.id)
+      ? currentTeamIds
+      : [...currentTeamIds, player.id];
+
+    await updateMatch(matchId, {
+      striker: isStrikerMissing ? activeBatsman : match.striker,
+      nonStriker: !isStrikerMissing && !match.nonStriker ? activeBatsman : match.nonStriker,
+      retiredBatsmen: updatedRetired,
+      [battingTeamKey]: {
+        ...match[battingTeamKey],
+        playerIds: updatedTeamIds,
+      },
+    });
+
+    if (existingCard && !existingCard.isOut) {
+      if (existingCard.howOut !== 'not out') {
+        const updatedCard = innings.battingCard.map((b) =>
+          b.playerId === player.id ? { ...b, howOut: 'not out' } : b,
+        );
+        await updateInnings(matchId, innings.inningsNumber, { battingCard: updatedCard });
+      }
+    } else if (!existingCard) {
+      await updateInnings(matchId, innings.inningsNumber, {
+        battingCard: [
+          ...innings.battingCard,
+          {
+            playerId: player.id,
+            playerName: player.name,
+            runs: 0,
+            balls: 0,
+            fours: 0,
+            sixes: 0,
+            strikeRate: 0,
+            isOut: false,
+            howOut: 'not out',
+            battingPosition: innings.battingCard.length + 1,
+          },
+        ],
+      });
+    }
   },
 
   swapBatsmen: async (matchId: string, match: Match) => {

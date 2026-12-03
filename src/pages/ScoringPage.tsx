@@ -5,7 +5,7 @@ import { ArrowLeft, Share2, Undo2, UserMinus, ArrowLeftRight, X } from 'lucide-r
 import { useMatchStore } from '@/stores/matchStore';
 import { useScoringStore } from '@/stores/scoringStore';
 import { useAuthStore } from '@/stores/authStore';
-import { MatchStatus, ExtraType, WicketType } from '@/types/cricket';
+import { EMPTY_LIFETIME_STATS, MatchStatus, ExtraType, WicketType } from '@/types/cricket';
 import type { ActiveBatsmanInfo, ActiveBowlerInfo, Player } from '@/types/cricket';
 import { cn } from '@/lib/utils';
 import { startMatch, updateMatch, getAllPlayers, createPlayer, updateInnings } from '@/lib/firestore-service';
@@ -46,6 +46,7 @@ function BallBubble({ display, isWicket, isBoundary, isExtra }: {
 async function resolvePlayer(
   name: string,
   dbPlayers: Player[],
+  onPlayerCreated?: (player: Player) => void,
 ): Promise<{ id: string; name: string }> {
   const trimmed = name.trim();
   const existing = dbPlayers.find(
@@ -53,6 +54,15 @@ async function resolvePlayer(
   );
   if (existing) return { id: existing.id, name: existing.name };
   const newId = await createPlayer(trimmed);
+  onPlayerCreated?.({
+    id: newId,
+    name: trimmed,
+    linkedUserId: null,
+    photoURL: null,
+    isRegistered: false,
+    createdAt: new Date(),
+    lifetimeStats: EMPTY_LIFETIME_STATS,
+  });
   return { id: newId, name: trimmed };
 }
 
@@ -125,12 +135,14 @@ function OpeningPlayersModal({
   currentInnings,
   onComplete,
   dbPlayers,
+  onPlayerCreated,
 }: {
   isOpen: boolean;
   match: any;
   currentInnings: any;
   onComplete: () => void;
   dbPlayers: Player[];
+  onPlayerCreated: (player: Player) => void;
 }) {
   const [step, setStep] = useState<'striker' | 'nonStriker' | 'bowler'>('striker');
   const [strikerName, setStrikerName] = useState('');
@@ -167,9 +179,9 @@ function OpeningPlayersModal({
     setError('');
 
     try {
-      const strikerPlayer = await resolvePlayer(strikerName, dbPlayers);
-      const nonStrikerPlayer = await resolvePlayer(nonStrikerName, dbPlayers);
-      const bowlerPlayer = await resolvePlayer(bowlerName, dbPlayers);
+      const strikerPlayer = await resolvePlayer(strikerName, dbPlayers, onPlayerCreated);
+      const nonStrikerPlayer = await resolvePlayer(nonStrikerName, dbPlayers, onPlayerCreated);
+      const bowlerPlayer = await resolvePlayer(bowlerName, dbPlayers, onPlayerCreated);
 
       const strikerInfo: ActiveBatsmanInfo = {
         id: strikerPlayer.id,
@@ -365,6 +377,7 @@ export default function ScoringPage() {
     recordBall,
     undoLastBall,
     retireHurt,
+    bringInBatsman,
     swapBatsmen,
     showWicketModal,
     showNewBatsmanModal,
@@ -394,10 +407,16 @@ export default function ScoringPage() {
 
   const [scoringError, setScoringError] = useState('');
   const [isSubmittingWicket, setIsSubmittingWicket] = useState(false);
+  const [isSubmittingBatsman, setIsSubmittingBatsman] = useState(false);
   const [newPlayerName, setNewPlayerName] = useState('');
+  const [selectedRetiredId, setSelectedRetiredId] = useState<string | null>(null);
   const [newBowlerName, setNewBowlerName] = useState('');
   const [dbPlayers, setDbPlayers] = useState<Player[]>([]);
   const [showInitModal, setShowInitModal] = useState(false);
+
+  const handlePlayerCreated = useCallback((player: Player) => {
+    setDbPlayers((prev) => (prev.some((p) => p.id === player.id) ? prev : [...prev, player]));
+  }, []);
 
   // ── Subscribe ────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -575,45 +594,39 @@ export default function ScoringPage() {
   };
 
   const confirmNewBatsman = async () => {
-    if (!newPlayerName.trim()) return;
+    const trimmed = newPlayerName.trim();
+    if (!trimmed || isSubmittingBatsman) return;
+    setIsSubmittingBatsman(true);
     try {
-      const player = await resolvePlayer(newPlayerName, dbPlayers);
-      const isStrikerMissing = !match.striker;
-      const newBatsman: ActiveBatsmanInfo = {
-        id: player.id, name: player.name,
-        runs: 0, balls: 0, fours: 0, sixes: 0, strikeRate: 0,
-      };
-      await updateMatch(match.id, {
-        striker: isStrikerMissing ? newBatsman : match.striker,
-        nonStriker: !isStrikerMissing && !match.nonStriker ? newBatsman : match.nonStriker,
+      const retiredIds = match.retiredBatsmen || [];
+      const retiredCard =
+        (selectedRetiredId
+          ? currentInnings.battingCard.find(
+              (b) =>
+                b.playerId === selectedRetiredId &&
+                retiredIds.includes(b.playerId) &&
+                b.playerName.trim().toLowerCase() === trimmed.toLowerCase(),
+            )
+          : undefined) ??
+        currentInnings.battingCard.find(
+          (b) =>
+            retiredIds.includes(b.playerId) &&
+            b.playerName.trim().toLowerCase() === trimmed.toLowerCase(),
+        );
+
+      const player = retiredCard
+        ? { id: retiredCard.playerId, name: retiredCard.playerName }
+        : await resolvePlayer(trimmed, dbPlayers, handlePlayerCreated);
+
+      await bringInBatsman({
+        matchId: match.id,
+        match,
+        innings: currentInnings,
+        player,
       });
-      // Add to team playerIds
-      const battingTeamKey = currentInnings.battingTeam as 'team1' | 'team2';
-      if (!match[battingTeamKey].playerIds.includes(player.id)) {
-        await updateMatch(match.id, {
-          [battingTeamKey]: {
-            ...match[battingTeamKey],
-            playerIds: [...match[battingTeamKey].playerIds, player.id],
-          },
-        });
-      }
-      // Add to batting card
-      const existsInCard = currentInnings.battingCard.some((b: any) => b.playerId === player.id);
-      if (!existsInCard) {
-        await updateInnings(match.id, currentInnings.inningsNumber, {
-          battingCard: [
-            ...currentInnings.battingCard,
-            {
-              playerId: player.id,
-              playerName: player.name,
-              runs: 0, balls: 0, fours: 0, sixes: 0, strikeRate: 0,
-              isOut: false, howOut: 'not out',
-              battingPosition: currentInnings.battingCard.length + 1,
-            },
-          ],
-        });
-      }
+
       setNewPlayerName('');
+      setSelectedRetiredId(null);
       toggleNewBatsmanModal();
 
       // Bug #10 fix: if over ended on the same ball as wicket, open bowler modal now
@@ -623,13 +636,15 @@ export default function ScoringPage() {
       }
     } catch (err) {
       console.error('Failed to add batsman:', err);
+    } finally {
+      setIsSubmittingBatsman(false);
     }
   };
 
   const confirmNewBowler = async () => {
     if (!newBowlerName.trim()) return;
     try {
-      const player = await resolvePlayer(newBowlerName, dbPlayers);
+      const player = await resolvePlayer(newBowlerName, dbPlayers, handlePlayerCreated);
       if (match.currentBowler?.id === player.id) {
         alert('This bowler just bowled the last over. Choose a different bowler.');
         return;
@@ -708,6 +723,7 @@ export default function ScoringPage() {
         match={match}
         currentInnings={currentInnings}
         dbPlayers={dbPlayers}
+        onPlayerCreated={handlePlayerCreated}
         onComplete={() => setShowInitModal(false)}
       />
 
@@ -988,7 +1004,7 @@ export default function ScoringPage() {
               <span className="text-[10px]">Swap Strike</span>
             </button>
             <button
-              onClick={() => isReady && match.striker && retireHurt(match.id, match, match.striker.id)}
+              onClick={() => isReady && match.striker && retireHurt(match.id, match, match.striker.id, currentInnings)}
               className={cn(
                 'flex flex-col items-center gap-0.5 py-1 px-3 transition-colors',
                 isReady ? 'text-gray-400 hover:text-amber-400' : 'text-gray-700'
@@ -1208,36 +1224,53 @@ export default function ScoringPage() {
             <div className="mb-3">
               <PlayerNameInput
                 value={newPlayerName}
-                onChange={setNewPlayerName}
+                onChange={(val) => {
+                  setNewPlayerName(val);
+                  setSelectedRetiredId(null);
+                }}
                 placeholder="Enter batsman's name..."
                 dbPlayers={dbPlayers}
                 autoFocus
               />
             </div>
-            {match.retiredBatsmen && match.retiredBatsmen.length > 0 && (
-              <div className="mb-3">
-                <p className="text-xs text-gray-500 mb-2">Retired players:</p>
-                {match.retiredBatsmen.map((id) => {
-                  const card = currentInnings.battingCard.find((b: any) => b.playerId === id);
-                  if (!card) return null;
-                  return (
+            {(() => {
+              const retiredCards = (match.retiredBatsmen || [])
+                .map((id) => currentInnings.battingCard.find((b) => b.playerId === id))
+                .filter((c): c is NonNullable<typeof c> => Boolean(c));
+              if (retiredCards.length === 0) return null;
+              return (
+                <div className="mb-3">
+                  <p className="text-xs text-gray-500 mb-2">Retired players:</p>
+                  {retiredCards.map((card) => (
                     <button
-                      key={id}
-                      onClick={() => setNewPlayerName(card.playerName)}
-                      className="w-full text-left bg-amber-900/20 border border-amber-700/30 rounded-lg px-4 py-2.5 text-amber-200 text-sm mb-1.5 hover:bg-amber-900/40"
+                      key={card.playerId}
+                      type="button"
+                      onClick={() => {
+                        setNewPlayerName(card.playerName);
+                        setSelectedRetiredId(card.playerId);
+                      }}
+                      className={cn(
+                        'w-full text-left border rounded-lg px-4 py-2.5 text-amber-200 text-sm mb-1.5 transition-colors',
+                        selectedRetiredId === card.playerId
+                          ? 'bg-amber-900/50 border-amber-500'
+                          : 'bg-amber-900/20 border-amber-700/30 hover:bg-amber-900/40',
+                      )}
                     >
-                      {card.playerName} <span className="text-amber-400">({card.runs} runs)</span>
+                      {card.playerName}{' '}
+                      <span className="text-amber-400">
+                        ({card.runs} runs, {card.balls}b)
+                      </span>
                     </button>
-                  );
-                })}
-              </div>
-            )}
+                  ))}
+                </div>
+              );
+            })()}
             <button
               onClick={confirmNewBatsman}
-              disabled={!newPlayerName.trim()}
+              disabled={!newPlayerName.trim() || isSubmittingBatsman}
               className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3.5 rounded-xl disabled:opacity-40"
             >
-              Confirm Batsman
+              {isSubmittingBatsman ? 'Adding Batsman...' : 'Confirm Batsman'}
             </button>
           </div>
         </div>
