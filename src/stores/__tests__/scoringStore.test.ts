@@ -311,6 +311,37 @@ describe('Scoring Store', () => {
       expect(useScoringStore.getState().currentOverBalls).toBe(0);
     });
 
+    it('assigns 6th legal ball to current over (overNumber 0) and 7th to next over (overNumber 1)', async () => {
+      const { recordBallWithUpdates } = await import('@/lib/firestore-service');
+      useScoringStore.setState({ currentOverBalls: 5, ballSequence: 6 });
+
+      await useScoringStore.getState().recordBall({
+        matchId: 'match_123',
+        match: { ...mockMatch, score: { ...mockMatch.score, legalBallsCount: 5 } },
+        innings: mockInnings,
+        runsBat: 1,
+        extras: { type: null, runs: 0 },
+        isWicket: false,
+        dismissal: null,
+      });
+
+      const sixthBallPayload = (recordBallWithUpdates as any).mock.calls[0][0];
+      expect(sixthBallPayload.ball.overNumber).toBe(0);
+
+      await useScoringStore.getState().recordBall({
+        matchId: 'match_123',
+        match: { ...mockMatch, score: { ...mockMatch.score, legalBallsCount: 6 } },
+        innings: mockInnings,
+        runsBat: 1,
+        extras: { type: null, runs: 0 },
+        isWicket: false,
+        dismissal: null,
+      });
+
+      const seventhBallPayload = (recordBallWithUpdates as any).mock.calls[1][0];
+      expect(seventhBallPayload.ball.overNumber).toBe(1);
+    });
+
     it('does NOT show showNewBowlerModal after 5th legal ball (not end of over)', async () => {
       useScoringStore.setState({ currentOverBalls: 4, ballSequence: 5 });
 

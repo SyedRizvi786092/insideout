@@ -137,9 +137,9 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
     const newLegalBallsCount = isLegal ? match.score.legalBallsCount + 1 : match.score.legalBallsCount;
     const newOvers = formatOvers(newLegalBallsCount);
 
-    // Create the Ball object
+    // Create the Ball object — use pre-delivery legalBallsCount so the 6th legal ball stays in the same over
     const ballId = generateBallId(match.currentInnings, ballSequence);
-    const overNumber = Math.floor(newLegalBallsCount / 6);
+    const overNumber = Math.floor(match.score.legalBallsCount / 6);
 
     const ball: Ball = {
       id: ballId,

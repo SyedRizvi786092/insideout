@@ -1,12 +1,18 @@
 import { useEffect, useState } from 'react';
 import type { Match, Ball, Innings } from '@/types/cricket';
-import { getInningsBalls, getInnings } from '@/lib/firestore-service';
+import { onInningsBallsSnapshot, onInningsSnapshot } from '@/lib/firestore-service';
+import { formatBallDisplay, resolveInningsTeams } from '@/lib/cricket';
 import { cn } from '@/lib/utils';
 
 // ─── Ball Bubble ─────────────────────────────────────────────────────────────
 
 function OverBubble({ ball }: { ball: Ball }) {
-  const display = ballDisplayText(ball);
+  const display = formatBallDisplay({
+    runsBat: ball.runsBat,
+    extras: ball.extras,
+    isWicket: ball.isWicket,
+    totalRuns: ball.totalRuns,
+  });
   const isWicket = ball.isWicket;
   const isFour = ball.runsBat === 4 && !ball.isWicket;
   const isSix = ball.runsBat === 6 && !ball.isWicket;
@@ -16,7 +22,8 @@ function OverBubble({ ball }: { ball: Ball }) {
   return (
     <div
       className={cn(
-        'w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0',
+        'w-8 h-8 rounded-full flex items-center justify-center font-bold shrink-0',
+        display.length > 2 ? 'text-[10px]' : 'text-xs',
         isWicket && 'bg-red-500 text-white',
         isSix && 'bg-violet-500 text-white',
         isFour && 'bg-blue-500 text-white',
@@ -28,18 +35,6 @@ function OverBubble({ ball }: { ball: Ball }) {
       {isDot ? '·' : display}
     </div>
   );
-}
-
-function ballDisplayText(ball: Ball): string {
-  if (ball.isWicket) return 'W';
-  if (ball.extras.type) {
-    const { type, runs } = ball.extras;
-    if (type === 'wide') return ball.totalRuns > 1 ? `Wd` : 'Wd';
-    if (type === 'noBall') return ball.runsBat > 0 ? `Nb` : 'Nb';
-    if (type === 'bye') return `B${runs}`;
-    if (type === 'legBye') return `Lb${runs}`;
-  }
-  return ball.runsBat === 0 ? '0' : ball.runsBat.toString();
 }
 
 // ─── Group balls by over ─────────────────────────────────────────────────────
@@ -74,8 +69,8 @@ function groupByOver(
       : '0-0';
     const totalRuns = sorted.reduce((sum, b) => sum + b.totalRuns, 0);
     const bowlerName = bowlerNameById.get(sorted[0]?.bowlerId) ?? 'Bowler';
-    const batsmanIds = [...new Set(sorted.map(b => b.batsmanId))];
-    const batsmanNames = batsmanIds.map(id => batsmanNameById.get(id) ?? id.slice(0, 8));
+    const batsmanIds = [...new Set(sorted.map((b) => b.batsmanId))];
+    const batsmanNames = batsmanIds.map((id) => batsmanNameById.get(id) ?? id.slice(0, 8));
 
     groups.push({ overNumber, scoreAtStart, balls: sorted, totalRuns, bowlerName, batsmanNames });
   });
@@ -87,38 +82,68 @@ function groupByOver(
 
 export default function OversList({ matchId, match }: { matchId: string; match: Match }) {
   const [selectedInnings, setSelectedInnings] = useState<1 | 2>(match.currentInnings === 2 ? 2 : 1);
-  const [balls, setBalls] = useState<Ball[]>([]);
-  const [innings, setInnings] = useState<Innings | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [ballsState, setBallsState] = useState<{ key: string; balls: Ball[]; error: boolean }>({
+    key: '',
+    balls: [],
+    error: false,
+  });
+  const [innings1, setInnings1] = useState<Innings | null>(null);
+  const [innings2, setInnings2] = useState<Innings | null>(null);
 
+  const subscriptionKey = `${matchId}:${selectedInnings}`;
+  const loading = ballsState.key !== subscriptionKey;
+  const loadError = !loading && ballsState.error;
+  const balls = loading ? [] : ballsState.balls;
+
+  // Subscribe to both innings docs for accurate dynamic team labels & player cards
   useEffect(() => {
-    setLoading(true);
-    Promise.all([
-      getInningsBalls(matchId, selectedInnings),
-      getInnings(matchId, selectedInnings),
-    ])
-      .then(([fetchedBalls, fetchedInnings]) => {
-        setBalls(fetchedBalls);
-        setInnings(fetchedInnings);
-        setLoading(false);
-      })
-      .catch(() => setLoading(false));
+    const unsub1 = onInningsSnapshot(matchId, 1, setInnings1);
+    const unsub2 = onInningsSnapshot(matchId, 2, setInnings2);
+    return () => {
+      unsub1();
+      unsub2();
+    };
+  }, [matchId]);
+
+  // Real-time subscription to balls for the selected innings
+  useEffect(() => {
+    const key = `${matchId}:${selectedInnings}`;
+    const unsubBalls = onInningsBallsSnapshot(
+      matchId,
+      selectedInnings,
+      (fetchedBalls) => {
+        setBallsState({ key, balls: fetchedBalls, error: false });
+      },
+      () => {
+        setBallsState({ key, balls: [], error: true });
+      },
+    );
+    return () => unsubBalls();
   }, [matchId, selectedInnings]);
+
+  const activeInnings = selectedInnings === 1 ? innings1 : innings2;
 
   // Build name lookup maps from innings cards
   const batsmanNameById = new Map<string, string>();
   const bowlerNameById = new Map<string, string>();
-  innings?.battingCard.forEach(b => batsmanNameById.set(b.playerId, b.playerName));
-  innings?.bowlingCard.forEach(b => bowlerNameById.set(b.playerId, b.playerName));
-  // Also from active players on match
-  if (match.striker) batsmanNameById.set(match.striker.id, match.striker.name);
-  if (match.nonStriker) batsmanNameById.set(match.nonStriker.id, match.nonStriker.name);
-  if (match.currentBowler) bowlerNameById.set(match.currentBowler.id, match.currentBowler.name);
+  activeInnings?.battingCard.forEach((b) => batsmanNameById.set(b.playerId, b.playerName));
+  activeInnings?.bowlingCard.forEach((b) => bowlerNameById.set(b.playerId, b.playerName));
+  // Also from active players on match when viewing the current innings
+  if (selectedInnings === match.currentInnings) {
+    if (match.striker) batsmanNameById.set(match.striker.id, match.striker.name);
+    if (match.nonStriker) batsmanNameById.set(match.nonStriker.id, match.nonStriker.name);
+    if (match.currentBowler) bowlerNameById.set(match.currentBowler.id, match.currentBowler.name);
+  }
 
   const overGroups = groupByOver(balls, batsmanNameById, bowlerNameById);
 
-  const team1Label = `${match.team1.name} (1st inn)`;
-  const team2Label = `${match.team2.name} (2nd inn)`;
+  const { first, second } = resolveInningsTeams(
+    match.toss,
+    innings1?.battingTeam,
+    innings2?.battingTeam,
+  );
+  const firstInningsLabel = `${match[first].name} (1st inn)`;
+  const secondInningsLabel = `${match[second].name} (2nd inn)`;
 
   return (
     <div className="flex flex-col">
@@ -130,10 +155,10 @@ export default function OversList({ matchId, match }: { matchId: string; match: 
             'flex-1 py-2 rounded-full text-xs font-semibold border transition-colors',
             selectedInnings === 1
               ? 'bg-emerald-600 border-emerald-600 text-white'
-              : 'bg-gray-800 border-gray-700 text-gray-400'
+              : 'bg-gray-800 border-gray-700 text-gray-400',
           )}
         >
-          {team1Label}
+          {firstInningsLabel}
         </button>
         <button
           onClick={() => setSelectedInnings(2)}
@@ -141,10 +166,10 @@ export default function OversList({ matchId, match }: { matchId: string; match: 
             'flex-1 py-2 rounded-full text-xs font-semibold border transition-colors',
             selectedInnings === 2
               ? 'bg-emerald-600 border-emerald-600 text-white'
-              : 'bg-gray-800 border-gray-700 text-gray-400'
+              : 'bg-gray-800 border-gray-700 text-gray-400',
           )}
         >
-          {team2Label}
+          {secondInningsLabel}
         </button>
       </div>
 
@@ -159,11 +184,15 @@ export default function OversList({ matchId, match }: { matchId: string; match: 
         <div className="py-8 text-center text-gray-500 text-sm">Loading overs...</div>
       )}
 
-      {!loading && overGroups.length === 0 && (
+      {!loading && loadError && (
+        <div className="py-8 text-center text-red-400 text-sm">Failed to load overs</div>
+      )}
+
+      {!loading && !loadError && overGroups.length === 0 && (
         <div className="py-8 text-center text-gray-500 text-sm">No overs yet</div>
       )}
 
-      {!loading && overGroups.map((group) => (
+      {!loading && !loadError && overGroups.map((group) => (
         <div key={group.overNumber} className="px-3 py-2.5 border-b border-gray-800/60">
           <div className="flex items-start">
             {/* Left: Over number + score */}

@@ -1,7 +1,7 @@
 # TASK_STATE.md — Cricket Scorer App
 
 ## 1. Current Objective
-Phase 3 — bugs, redesigns, and architecture fixes complete. Build passes, 42 tests pass.
+Phase 4 — Batches 1–7 complete. Build passes, 53 tests pass. Remaining: Batch 8 & Batch 9.
 
 ---
 
@@ -43,14 +43,14 @@ Phase 3 — bugs, redesigns, and architecture fixes complete. Build passes, 42 t
 - [x] **Batch 4**: Bugs #7 + #10 (Undo multi-step & scorecard math restoration)
 - [x] **Batch 5**: Bug #4 (Route consolidation)
 - [x] **Batch 6**: Bugs #6 + #13 (Sticky action bar & universal wicket modal viewport architecture)
-- [ ] **Batch 7**: Bug #11 (Overs tab data refresh & dynamic team labels)
+- [x] **Batch 7**: Bug #11 (Overs tab data refresh & dynamic team labels)
 - [ ] **Batch 8**: Bug #12 (Retired hurt player score preservation)
 - [ ] **Batch 9**: Bug #2 (Toss toggle switch)
 
 ---
 
 ## 3. Remaining Work
-- [ ] Complete Phase 4 batches 2 through 9 in sequential micro-batches.
+- [ ] Complete Phase 4 batches 8 and 9 in sequential micro-batches.
 - [ ] **Deferred Lower-Priority Items** (To be tackled AFTER resolving Phase 4 bugs):
   - [ ] Phase D2–D4: Scorecard collapsible innings panels redesign (Cricbuzz-style), `matchStore` subscription to `innings2`, and passing both innings in `MatchViewPage`.
   - [ ] Phase H2–H3: Google Sign-In linking for anonymous users (`authStore.linkWithGoogle` and banner in `MatchSetupPage`).
@@ -59,7 +59,7 @@ Phase 3 — bugs, redesigns, and architecture fixes complete. Build passes, 42 t
 ---
 
 ## 4. Exact Next Step
-Await user verification and approval of Batch 1 before proceeding to Batch 2 (Bug #5).
+Proceed to Batch 8 (Bug #12 — Retired hurt player score preservation) after verification of Batch 7.
 
 ---
 
