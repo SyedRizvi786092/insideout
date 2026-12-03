@@ -41,7 +41,7 @@ function OverBubble({ ball }: { ball: Ball }) {
 
 interface OverGroup {
   overNumber: number;
-  scoreAtStart: string;
+  scoreAtEnd: string;
   balls: Ball[];
   totalRuns: number;
   bowlerName: string;
@@ -64,15 +64,20 @@ function groupByOver(
   overMap.forEach((overBalls, overNumber) => {
     const sorted = [...overBalls].sort((a, b) => a.ballSequence - b.ballSequence);
     const first = sorted[0];
-    const scoreAtStart = first.previousState
-      ? `${first.previousState.runs}-${first.previousState.wickets}`
-      : '0-0';
+    const last = sorted[sorted.length - 1];
     const totalRuns = sorted.reduce((sum, b) => sum + b.totalRuns, 0);
+    const endRuns = last.previousState
+      ? last.previousState.runs + last.totalRuns
+      : (first.previousState?.runs ?? 0) + totalRuns;
+    const endWickets = last.previousState
+      ? last.previousState.wickets + (last.isWicket ? 1 : 0)
+      : (first.previousState?.wickets ?? 0) + sorted.filter((b) => b.isWicket).length;
+    const scoreAtEnd = `${endRuns}-${endWickets}`;
     const bowlerName = bowlerNameById.get(sorted[0]?.bowlerId) ?? 'Bowler';
     const batsmanIds = [...new Set(sorted.map((b) => b.batsmanId))];
     const batsmanNames = batsmanIds.map((id) => batsmanNameById.get(id) ?? id.slice(0, 8));
 
-    groups.push({ overNumber, scoreAtStart, balls: sorted, totalRuns, bowlerName, batsmanNames });
+    groups.push({ overNumber, scoreAtEnd, balls: sorted, totalRuns, bowlerName, batsmanNames });
   });
 
   return groups.sort((a, b) => b.overNumber - a.overNumber);
@@ -198,7 +203,7 @@ export default function OversList({ matchId, match }: { matchId: string; match: 
             {/* Left: Over number + score */}
             <div className="w-14 shrink-0">
               <p className="text-sm font-bold text-white">Ov {group.overNumber + 1}</p>
-              <p className="text-[10px] text-gray-500">{group.scoreAtStart}</p>
+              <p className="text-[10px] text-gray-500">{group.scoreAtEnd}</p>
             </div>
 
             {/* Center: bowler + batsmen + balls */}

@@ -67,7 +67,7 @@ function makeInnings(inningsNumber: 1 | 2, battingTeam: 'team1' | 'team2'): Inni
   };
 }
 
-function makeBall(seq: number, runsBat: number): Ball {
+function makeBall(seq: number, runsBat: number, prevRuns = 0, isWicket = false, prevWickets = 0): Ball {
   return {
     id: `inn1_b00${seq}`,
     innings: 1,
@@ -80,11 +80,11 @@ function makeBall(seq: number, runsBat: number): Ball {
     extras: { type: null, runs: 0 },
     totalRuns: runsBat,
     isLegalDelivery: true,
-    isWicket: false,
+    isWicket,
     dismissal: null,
     previousState: {
-      runs: 0,
-      wickets: 0,
+      runs: prevRuns,
+      wickets: prevWickets,
       overs: 0,
       legalBallsCount: seq - 1,
       strikerId: 'p1',
@@ -128,19 +128,21 @@ describe('OversList', () => {
 
     act(() => {
       inningsCallbacks.get(1)?.(makeInnings(1, 'team2'));
-      ballsCallback?.([makeBall(1, 4)]);
+      ballsCallback?.([makeBall(1, 4, 0)]);
     });
 
     expect(screen.getByText('Titans (1st inn)')).toBeTruthy();
     expect(screen.getByText('Warriors (2nd inn)')).toBeTruthy();
     expect(screen.getByText('Ov 1')).toBeTruthy();
+    expect(screen.getByText('4-0')).toBeTruthy();
     expect(screen.getByText('Bowler X to Batter A')).toBeTruthy();
 
-    // Real-time update: another ball (6 runs) arrives without remounting
+    // Real-time update: another ball (6 runs + wicket) arrives without remounting
     act(() => {
-      ballsCallback?.([makeBall(1, 4), makeBall(2, 6)]);
+      ballsCallback?.([makeBall(1, 4, 0), makeBall(2, 6, 4, true, 0)]);
     });
 
     expect(screen.getByText('10')).toBeTruthy();
+    expect(screen.getByText('10-1')).toBeTruthy();
   });
 });
