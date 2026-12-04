@@ -15,6 +15,9 @@ const Toggle = ({ checked, onChange, label }: { checked: boolean; onChange: (c: 
     <span className="text-gray-200">{label}</span>
     <button
       type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
       onClick={() => onChange(!checked)}
       className={cn(
         'relative inline-flex h-6 w-11 items-center rounded-full transition-colors',
@@ -314,30 +317,14 @@ export default function MatchSetupPage() {
         </section>
 
         <section className="bg-gray-900 border border-gray-800 rounded-xl p-4">
-          <h2 className="text-sm font-semibold text-gray-300 uppercase tracking-wider mb-3">Toss</h2>
+          <h2 className="text-sm font-semibold text-gray-300 uppercase tracking-wider mb-1">Toss</h2>
 
-          {/* Toggle: Skip Toss or Enter Toss Result */}
-          <div className="flex gap-2 mb-4">
-            <button
-              type="button"
-              onClick={() => setSkipToss(true)}
-              className={cn(
-                'flex-1 py-2 rounded-lg border text-sm font-medium transition-colors',
-                skipToss ? 'bg-emerald-600/20 border-emerald-500 text-emerald-400' : 'bg-gray-800 border-gray-700 text-gray-300'
-              )}
-            >
-              Skip Toss
-            </button>
-            <button
-              type="button"
-              onClick={() => setSkipToss(false)}
-              className={cn(
-                'flex-1 py-2 rounded-lg border text-sm font-medium transition-colors',
-                !skipToss ? 'bg-emerald-600/20 border-emerald-500 text-emerald-400' : 'bg-gray-800 border-gray-700 text-gray-300'
-              )}
-            >
-              Enter Toss Result
-            </button>
+          <div className="mb-3 border-b border-gray-800">
+            <Toggle
+              checked={!skipToss}
+              onChange={(enterToss) => setSkipToss(!enterToss)}
+              label="Enter Toss Result"
+            />
           </div>
 
           {skipToss ? (
