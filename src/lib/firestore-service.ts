@@ -333,6 +333,7 @@ export function onInningsSnapshot(
   matchId: string,
   inningsNumber: 1 | 2,
   callback: (innings: Innings | null) => void,
+  onError?: (error: Error) => void,
 ): Unsubscribe {
   return onSnapshot(
     doc(db, 'matches', matchId, 'innings', String(inningsNumber)),
@@ -342,6 +343,10 @@ export function onInningsSnapshot(
       } else {
         callback(null);
       }
+    },
+    (error) => {
+      console.error('Error listening to innings:', error);
+      onError?.(error);
     },
   );
 }
@@ -398,16 +403,45 @@ export async function getInningsBalls(
   matchId: string,
   inningsNumber: 1 | 2,
 ): Promise<Ball[]> {
+  // Sort client-side by ballSequence so no composite index on (innings, ballSequence) is required
   const q = query(
     collection(db, 'matches', matchId, 'balls'),
     where('innings', '==', inningsNumber),
-    orderBy('ballSequence', 'asc'),
   );
   const snapshot = await getDocs(q);
-  return snapshot.docs.map((d) => ({
+  const balls = snapshot.docs.map((d) => ({
     ...d.data(),
     timestamp: toDate(d.data().timestamp),
   })) as Ball[];
+  return balls.sort((a, b) => a.ballSequence - b.ballSequence);
+}
+
+/** Subscribe to all balls for an innings (real-time) */
+export function onInningsBallsSnapshot(
+  matchId: string,
+  inningsNumber: 1 | 2,
+  callback: (balls: Ball[]) => void,
+  onError?: (error: Error) => void,
+): Unsubscribe {
+  // Sort client-side by ballSequence so no composite index on (innings, ballSequence) is required
+  const q = query(
+    collection(db, 'matches', matchId, 'balls'),
+    where('innings', '==', inningsNumber),
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const balls = snapshot.docs.map((d) => ({
+        ...d.data(),
+        timestamp: toDate(d.data().timestamp),
+      })) as Ball[];
+      callback(balls.sort((a, b) => a.ballSequence - b.ballSequence));
+    },
+    (error) => {
+      console.error('Error listening to innings balls:', error);
+      onError?.(error);
+    },
+  );
 }
 
 // ============================================================

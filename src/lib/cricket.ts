@@ -215,3 +215,24 @@ export function isMatchComplete(
   if (!innings1Complete || !innings2 || !target) return false;
   return innings2.totalRuns >= target;
 }
+
+/**
+ * Resolve which team batted 1st vs 2nd, preferring authoritative innings documents over toss fallback.
+ */
+export function resolveInningsTeams(
+  toss: { winnerTeam: 'team1' | 'team2'; decision: 'bat' | 'bowl' } | null,
+  innings1BattingTeam?: 'team1' | 'team2' | null,
+  innings2BattingTeam?: 'team1' | 'team2' | null,
+): { first: 'team1' | 'team2'; second: 'team1' | 'team2' } {
+  const tossBatFirst: 'team1' | 'team2' = toss
+    ? toss.decision === 'bat'
+      ? toss.winnerTeam
+      : toss.winnerTeam === 'team1'
+      ? 'team2'
+      : 'team1'
+    : 'team1';
+
+  const first = innings1BattingTeam ?? tossBatFirst;
+  const second = innings2BattingTeam ?? (first === 'team1' ? 'team2' : 'team1');
+  return { first, second };
+}

@@ -34,7 +34,7 @@ export default function Scorecard({ innings, matchSettings }: ScorecardProps) {
                       {entry.playerName}
                     </p>
                     <p className="text-[10px] text-gray-500 mt-0.5">
-                      {entry.isOut ? entry.howOut : 'not out'}
+                      {entry.isOut ? entry.howOut : entry.howOut || 'not out'}
                     </p>
                   </td>
                   <td className="text-right py-2 px-2 text-white font-semibold">
