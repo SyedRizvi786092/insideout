@@ -208,6 +208,44 @@ describe('Cricket Utility Functions', () => {
       expect(result.winner).toBe('tie');
       expect(result.resultText).toBe('Match tied');
     });
+
+    it('uses singular run/wicket grammar when margin is 1', () => {
+      const inn1 = { totalRuns: 80, totalWickets: 4, totalLegalBalls: 60 };
+      const inn2Defend = { totalRuns: 79, totalWickets: 5, totalLegalBalls: 60 };
+      const defendResult = determineMatchResult(matchConfig, inn1, inn2Defend);
+      expect(defendResult.margin).toBe('1 run');
+      expect(defendResult.resultText).toBe('Warriors won by 1 run');
+
+      const inn2Chase = { totalRuns: 81, totalWickets: 4, totalLegalBalls: 58 };
+      const chaseResult = determineMatchResult(matchConfig, inn1, inn2Chase);
+      expect(chaseResult.margin).toBe('1 wicket');
+      expect(chaseResult.resultText).toBe('Titans won by 1 wicket');
+    });
+
+    it('respects innings battingTeam when toss is skipped (team2 bats first)', () => {
+      const skipTossMatch = {
+        ...matchConfig,
+        toss: null,
+      };
+
+      const defendWin = determineMatchResult(
+        skipTossMatch,
+        { totalRuns: 95, totalWickets: 3, totalLegalBalls: 60, battingTeam: 'team2' },
+        { totalRuns: 85, totalWickets: 5, totalLegalBalls: 60, battingTeam: 'team1' },
+      );
+      expect(defendWin.winner).toBe('team2');
+      expect(defendWin.margin).toBe('10 runs');
+      expect(defendWin.resultText).toBe('Titans won by 10 runs');
+
+      const chaseWin = determineMatchResult(
+        skipTossMatch,
+        { totalRuns: 80, totalWickets: 5, totalLegalBalls: 60, battingTeam: 'team2' },
+        { totalRuns: 82, totalWickets: 2, totalLegalBalls: 50, battingTeam: 'team1' },
+      );
+      expect(chaseWin.winner).toBe('team1');
+      expect(chaseWin.margin).toBe('3 wickets');
+      expect(chaseWin.resultText).toBe('Warriors won by 3 wickets');
+    });
   });
 
   describe('formatDismissal', () => {
@@ -237,6 +275,19 @@ describe('Cricket Utility Functions', () => {
       expect(isMatchComplete(true, { totalRuns: 82 }, 80)).toBe(true);
       expect(isMatchComplete(true, { totalRuns: 79 }, 80)).toBe(false);
       expect(isMatchComplete(false, { totalRuns: 85 }, 80)).toBe(false);
+    });
+
+    it('isMatchComplete detects all-out and overs-exhausted below target when settings provided', () => {
+      const settings = { totalOvers: 2, playersPerSide: 3 }; // max 2 wickets, max 12 balls
+      expect(
+        isMatchComplete(true, { totalRuns: 15, totalWickets: 2, totalLegalBalls: 8 }, 25, settings),
+      ).toBe(true);
+      expect(
+        isMatchComplete(true, { totalRuns: 20, totalWickets: 1, totalLegalBalls: 12 }, 25, settings),
+      ).toBe(true);
+      expect(
+        isMatchComplete(true, { totalRuns: 20, totalWickets: 1, totalLegalBalls: 11 }, 25, settings),
+      ).toBe(false);
     });
   });
 });

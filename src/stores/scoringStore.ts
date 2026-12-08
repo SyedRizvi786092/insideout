@@ -16,7 +16,9 @@ import {
   recordBallWithUpdates,
   undoBallWithUpdates,
   getLastBall,
+  getInnings,
   getInningsBalls,
+  createInnings,
   updateMatch,
   updateInnings,
 } from '@/lib/firestore-service';
@@ -32,6 +34,7 @@ import {
   isInningsComplete,
   isLegalDelivery,
   createPartnershipEntry,
+  determineMatchResult,
 } from '@/lib/cricket';
 import { useMatchStore } from '@/stores/matchStore';
 
@@ -61,6 +64,7 @@ interface ScoringState {
   recordBall: (params: RecordBallParams) => Promise<void>;
   undoLastBall: (matchId: string, match: Match) => Promise<void>;
   syncBallSequence: (matchId: string, inningsNumber: 1 | 2, legalBallsCount?: number) => Promise<void>;
+  startSecondInnings: (matchId: string, match: Match, innings1: Innings) => Promise<void>;
   startNewOver: () => void;
   retireHurt: (matchId: string, match: Match, batsmanId: string, innings?: Innings) => Promise<void>;
   bringInBatsman: (params: {
@@ -258,6 +262,10 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
       // Calculate new team score
       const newTeamRuns = match.score.runs + totalRuns;
       const newWickets = isWicket ? match.score.wickets + 1 : match.score.wickets;
+      const targetReached =
+        match.currentInnings === 2 &&
+        match.score.target !== null &&
+        newTeamRuns >= match.score.target;
 
       // Run Rates
       const currentRunRate = calculateRunRate(newTeamRuns, newLegalBallsCount);
@@ -411,12 +419,13 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
         });
       }
 
-      const inningsComplete = isInningsComplete(
-        newWickets,
-        newLegalBallsCount,
-        match.settings.totalOvers,
-        match.settings.playersPerSide,
-      );
+      const inningsComplete =
+        isInningsComplete(
+          newWickets,
+          newLegalBallsCount,
+          match.settings.totalOvers,
+          match.settings.playersPerSide,
+        ) || targetReached;
 
       // Event-driven partnership update
       const newPartnerships = (innings.partnerships || []).map((p) => ({ ...p }));
@@ -490,7 +499,7 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
           overs: newOvers,
           legalBallsCount: newLegalBallsCount,
           currentRunRate,
-          requiredRunRate,
+          requiredRunRate: inningsComplete ? null : requiredRunRate,
           target: match.score.target,
         },
         striker: resultStriker,
@@ -512,6 +521,28 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
         partnerships: newPartnerships,
         status: inningsComplete ? InningsStatus.Completed : InningsStatus.InProgress,
       };
+
+      if (inningsComplete) {
+        if (match.currentInnings === 1) {
+          matchUpdate.status = MatchStatus.InningsBreak;
+        } else {
+          const storedInnings1 =
+            useMatchStore.getState().innings1 ?? (await getInnings(matchId, 1));
+          const innings1ForResult = storedInnings1 ?? {
+            totalRuns: match.score.target ? match.score.target - 1 : 0,
+            totalWickets: 0,
+            totalLegalBalls: 0,
+            battingTeam: innings.bowlingTeam,
+          };
+          const completedInnings2 = { ...innings, ...inningsUpdate };
+          matchUpdate.status = MatchStatus.Completed;
+          matchUpdate.result = determineMatchResult(
+            match,
+            innings1ForResult,
+            completedInnings2,
+          );
+        }
+      }
 
       await recordBallWithUpdates({
         matchId,
@@ -557,14 +588,30 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
 
       const { previousState } = lastBall;
 
-      // Reconstruct match restore
+      const restoredCurrentRunRate = calculateRunRate(
+        previousState.runs,
+        previousState.legalBallsCount,
+      );
+      const restoredRequiredRunRate = match.score.target
+        ? calculateRequiredRunRate(
+            match.score.target,
+            previousState.runs,
+            match.settings.totalOvers * 6 - previousState.legalBallsCount,
+          )
+        : null;
+
+      // Reconstruct match restore (also reopens match if undoing final ball of an innings/match)
       const matchRestore: Partial<Match> = {
+        status: MatchStatus.Live,
+        result: null,
         score: {
           ...match.score,
           runs: previousState.runs,
           wickets: previousState.wickets,
           overs: previousState.overs,
           legalBallsCount: previousState.legalBallsCount,
+          currentRunRate: restoredCurrentRunRate,
+          requiredRunRate: restoredRequiredRunRate,
         },
         striker: previousState.striker,
         nonStriker: previousState.nonStriker,
@@ -576,6 +623,7 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
 
       // Full innings restore — scoreboard is now correct after undo (Bug #10)
       const inningsRestore: Partial<Innings> = {
+        status: InningsStatus.InProgress,
         totalRuns: previousState.runs,
         totalWickets: previousState.wickets,
         totalOvers: previousState.overs,
@@ -614,6 +662,85 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
         ballSequence: Math.max(state.ballSequence, maxSeq + 1),
         currentOverBalls: legalBallsCount !== undefined ? legalBallsCount % 6 : state.currentOverBalls,
       }));
+    });
+  },
+
+  startSecondInnings: async (matchId: string, fallbackMatch: Match, fallbackInnings1: Innings) => {
+    return enqueueScoringTask(async () => {
+      const resolved = resolveWorkingContext(matchId, fallbackMatch, fallbackInnings1);
+      const match = resolved.match;
+      const innings1 =
+        useMatchStore.getState().innings1 ?? resolved.innings ?? fallbackInnings1;
+
+      if (match.currentInnings !== 1 || match.status !== MatchStatus.InningsBreak) {
+        return;
+      }
+
+      const target = innings1.totalRuns + 1;
+      const inn2BattingTeam = innings1.bowlingTeam;
+      const inn2BowlingTeam = innings1.battingTeam;
+
+      await createInnings(matchId, 2, inn2BattingTeam, inn2BowlingTeam);
+
+      const initialRRR = calculateRequiredRunRate(
+        target,
+        0,
+        match.settings.totalOvers * 6,
+      );
+
+      const matchUpdate: Partial<Match> = {
+        status: MatchStatus.Setup,
+        currentInnings: 2,
+        score: {
+          runs: 0,
+          wickets: 0,
+          overs: 0,
+          legalBallsCount: 0,
+          currentRunRate: 0,
+          requiredRunRate: initialRRR,
+          target,
+        },
+        striker: null,
+        nonStriker: null,
+        currentBowler: null,
+        recentBalls: [],
+        lastBallId: null,
+        retiredBatsmen: [],
+        result: null,
+      };
+
+      await updateMatch(matchId, matchUpdate);
+
+      const innings2: Innings = {
+        inningsNumber: 2,
+        matchId,
+        battingTeam: inn2BattingTeam,
+        bowlingTeam: inn2BowlingTeam,
+        totalRuns: 0,
+        totalWickets: 0,
+        totalOvers: 0,
+        totalLegalBalls: 0,
+        extras: { wides: 0, noBalls: 0, byes: 0, legByes: 0, total: 0 },
+        battingCard: [],
+        bowlingCard: [],
+        fallOfWickets: [],
+        partnerships: [],
+        status: InningsStatus.InProgress,
+      };
+
+      const nextMatch: Match = { ...match, ...matchUpdate };
+      commitWorkingContext(matchId, nextMatch, innings2);
+
+      set({
+        ballSequence: 1,
+        currentOverBalls: 0,
+        undoDepth: 0,
+        showWicketModal: false,
+        showExtrasModal: false,
+        showNewBatsmanModal: false,
+        showNewBowlerModal: false,
+        pendingNewBowler: false,
+      });
     });
   },
 

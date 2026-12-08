@@ -118,38 +118,43 @@ export function determineMatchResult(
     toss: { winnerTeam: 'team1' | 'team2'; decision: 'bat' | 'bowl' } | null;
     settings: { totalOvers: number; playersPerSide: number };
   },
-  innings1: { totalRuns: number; totalWickets: number; totalLegalBalls: number },
-  innings2: { totalRuns: number; totalWickets: number; totalLegalBalls: number }
-): MatchResult {
-  let batFirstTeam = 'team1';
-  let batSecondTeam = 'team2';
-
-  if (match.toss) {
-    if (match.toss.decision === 'bat') {
-      batFirstTeam = match.toss.winnerTeam;
-      batSecondTeam = match.toss.winnerTeam === 'team1' ? 'team2' : 'team1';
-    } else {
-      batSecondTeam = match.toss.winnerTeam;
-      batFirstTeam = match.toss.winnerTeam === 'team1' ? 'team2' : 'team1';
-    }
+  innings1: {
+    totalRuns: number;
+    totalWickets: number;
+    totalLegalBalls: number;
+    battingTeam?: 'team1' | 'team2';
+  },
+  innings2: {
+    totalRuns: number;
+    totalWickets: number;
+    totalLegalBalls: number;
+    battingTeam?: 'team1' | 'team2';
   }
+): MatchResult {
+  const { first: batFirstTeam, second: batSecondTeam } = resolveInningsTeams(
+    match.toss,
+    innings1.battingTeam,
+    innings2.battingTeam,
+  );
 
   const batFirstName = batFirstTeam === 'team1' ? match.team1.name : match.team2.name;
   const batSecondName = batSecondTeam === 'team1' ? match.team1.name : match.team2.name;
 
   if (innings2.totalRuns > innings1.totalRuns) {
-    const wicketsLeft = match.settings.playersPerSide - 1 - innings2.totalWickets;
+    const wicketsLeft = Math.max(1, match.settings.playersPerSide - 1 - innings2.totalWickets);
+    const unit = wicketsLeft === 1 ? 'wicket' : 'wickets';
     return {
-      winner: batSecondTeam as 'team1' | 'team2',
-      margin: `${wicketsLeft} wickets`,
-      resultText: `${batSecondName} won by ${wicketsLeft} wickets`,
+      winner: batSecondTeam,
+      margin: `${wicketsLeft} ${unit}`,
+      resultText: `${batSecondName} won by ${wicketsLeft} ${unit}`,
     };
   } else if (innings1.totalRuns > innings2.totalRuns) {
     const runsDiff = innings1.totalRuns - innings2.totalRuns;
+    const unit = runsDiff === 1 ? 'run' : 'runs';
     return {
-      winner: batFirstTeam as 'team1' | 'team2',
-      margin: `${runsDiff} runs`,
-      resultText: `${batFirstName} won by ${runsDiff} runs`,
+      winner: batFirstTeam,
+      margin: `${runsDiff} ${unit}`,
+      resultText: `${batFirstName} won by ${runsDiff} ${unit}`,
     };
   } else {
     return {
@@ -205,15 +210,33 @@ export function isInningsComplete(
 }
 
 /**
- * Match is complete when innings 2 is complete, or innings 2 surpasses the target.
+ * Match is complete when innings 2 reaches/surpasses the target, or when innings 2 ends (all out / overs finished).
  */
 export function isMatchComplete(
   innings1Complete: boolean,
-  innings2: { totalRuns: number } | null,
-  target: number | null
+  innings2: {
+    totalRuns: number;
+    totalWickets?: number;
+    totalLegalBalls?: number;
+  } | null,
+  target: number | null,
+  settings?: { totalOvers: number; playersPerSide: number },
 ): boolean {
   if (!innings1Complete || !innings2 || !target) return false;
-  return innings2.totalRuns >= target;
+  if (innings2.totalRuns >= target) return true;
+  if (
+    settings &&
+    innings2.totalWickets !== undefined &&
+    innings2.totalLegalBalls !== undefined
+  ) {
+    return isInningsComplete(
+      innings2.totalWickets,
+      innings2.totalLegalBalls,
+      settings.totalOvers,
+      settings.playersPerSide,
+    );
+  }
+  return false;
 }
 
 /**

@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { useScoringStore } from '../scoringStore';
+import { useMatchStore } from '../matchStore';
 import {
   MatchStatus,
   InningsStatus,
   ExtraType,
   WicketType,
+  TossDecision,
 } from '@/types/cricket';
 import type { Match, Innings } from '@/types/cricket';
 
@@ -16,6 +18,8 @@ vi.mock('@/lib/firestore-service', () => ({
   getInningsBalls: vi.fn().mockResolvedValue([]),
   updateMatch: vi.fn().mockResolvedValue(undefined),
   updateInnings: vi.fn().mockResolvedValue(undefined),
+  createInnings: vi.fn().mockResolvedValue(undefined),
+  getInnings: vi.fn().mockResolvedValue(null),
 }));
 
 describe('Scoring Store', () => {
@@ -25,6 +29,7 @@ describe('Scoring Store', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     useScoringStore.getState().reset();
+    useMatchStore.getState().clear();
 
     mockMatch = {
       id: 'match_123',
@@ -1499,6 +1504,586 @@ describe('Scoring Store', () => {
           score: expect.objectContaining({ runs: 0, legalBallsCount: 0 }),
         }),
         expect.any(Object),
+      );
+    });
+  });
+
+  // ─── Innings 2 Transition & Match Completion (Phase 6 Batch 1) ─────────────
+
+  describe('Innings 2 transition & Match Completion (Phase 6 Batch 1)', () => {
+    it('sets MatchStatus.InningsBreak and completes innings when Innings 1 exhausts all overs', async () => {
+      const { recordBallWithUpdates } = await import('@/lib/firestore-service');
+      let capturedPayload: any = null;
+      (recordBallWithUpdates as any).mockImplementationOnce(async (payload: any) => {
+        capturedPayload = payload;
+      });
+
+      mockMatch.settings.totalOvers = 2; // 12 legal balls
+      mockMatch.score = {
+        runs: 20,
+        wickets: 1,
+        overs: 1.5,
+        legalBallsCount: 11,
+        currentRunRate: 10.91,
+        requiredRunRate: null,
+        target: null,
+      };
+      mockMatch.currentBowler!.overs = 1.5;
+      mockMatch.recentBalls = [
+        { ballId: 'inn1_b007', display: '1', isWicket: false, isBoundary: false, isExtra: false },
+        { ballId: 'inn1_b008', display: '0', isWicket: false, isBoundary: false, isExtra: false },
+        { ballId: 'inn1_b009', display: '2', isWicket: false, isBoundary: false, isExtra: false },
+        { ballId: 'inn1_b010', display: '0', isWicket: false, isBoundary: false, isExtra: false },
+        { ballId: 'inn1_b011', display: '1', isWicket: false, isBoundary: false, isExtra: false },
+      ];
+
+      mockInnings.totalRuns = 20;
+      mockInnings.totalWickets = 1;
+      mockInnings.totalOvers = 1.5;
+      mockInnings.totalLegalBalls = 11;
+      mockInnings.partnerships = [
+        {
+          wicketNumber: 2,
+          batter1Id: 'p1',
+          batter1Name: 'Batsman 1',
+          batter2Id: 'p2',
+          batter2Name: 'Batsman 2',
+          totalRuns: 10,
+          batter1Runs: 6,
+          batter2Runs: 4,
+          extras: 0,
+          batter1Balls: 3,
+          batter2Balls: 2,
+          totalBalls: 5,
+          startTeamScore: 10,
+          endTeamScore: null,
+          endReason: null,
+        },
+      ];
+
+      await useScoringStore.getState().recordBall({
+        matchId: 'match_123',
+        match: mockMatch,
+        innings: mockInnings,
+        runsBat: 1,
+        extras: { type: null, runs: 0 },
+        isWicket: false,
+        dismissal: null,
+      });
+
+      expect(capturedPayload.matchUpdate.status).toBe(MatchStatus.InningsBreak);
+      expect(capturedPayload.matchUpdate.score.legalBallsCount).toBe(12);
+      expect(capturedPayload.matchUpdate.score.requiredRunRate).toBeNull();
+      expect(capturedPayload.inningsUpdate.status).toBe(InningsStatus.Completed);
+      expect(capturedPayload.inningsUpdate.partnerships[0]).toEqual(
+        expect.objectContaining({
+          endReason: 'innings_end',
+          endTeamScore: 21,
+        }),
+      );
+      expect(useScoringStore.getState().showNewBatsmanModal).toBe(false);
+      expect(useScoringStore.getState().showNewBowlerModal).toBe(false);
+      expect(useScoringStore.getState().pendingNewBowler).toBe(false);
+    });
+
+    it('sets MatchStatus.InningsBreak without opening batsman modal when Innings 1 ends all-out', async () => {
+      const { recordBallWithUpdates } = await import('@/lib/firestore-service');
+      let capturedPayload: any = null;
+      (recordBallWithUpdates as any).mockImplementationOnce(async (payload: any) => {
+        capturedPayload = payload;
+      });
+
+      mockMatch.settings.playersPerSide = 3; // max 2 wickets
+      mockMatch.score.wickets = 1;
+      mockMatch.score.legalBallsCount = 3;
+      mockMatch.score.overs = 0.3;
+      mockInnings.totalWickets = 1;
+      mockInnings.totalLegalBalls = 3;
+      mockInnings.totalOvers = 0.3;
+      mockInnings.partnerships = [
+        {
+          wicketNumber: 2,
+          batter1Id: 'p1',
+          batter1Name: 'Batsman 1',
+          batter2Id: 'p2',
+          batter2Name: 'Batsman 2',
+          totalRuns: 5,
+          batter1Runs: 3,
+          batter2Runs: 2,
+          extras: 0,
+          batter1Balls: 2,
+          batter2Balls: 1,
+          totalBalls: 3,
+          startTeamScore: 5,
+          endTeamScore: null,
+          endReason: null,
+        },
+      ];
+
+      await useScoringStore.getState().recordBall({
+        matchId: 'match_123',
+        match: mockMatch,
+        innings: mockInnings,
+        runsBat: 0,
+        extras: { type: null, runs: 0 },
+        isWicket: true,
+        dismissal: {
+          type: WicketType.Bowled,
+          batsmanOutId: 'p1',
+          fielderId: null,
+          newBatsmanId: null,
+        },
+      });
+
+      expect(capturedPayload.matchUpdate.status).toBe(MatchStatus.InningsBreak);
+      expect(capturedPayload.inningsUpdate.status).toBe(InningsStatus.Completed);
+      expect(capturedPayload.inningsUpdate.partnerships[0]).toEqual(
+        expect.objectContaining({
+          endReason: 'wicket',
+        }),
+      );
+      expect(useScoringStore.getState().showNewBatsmanModal).toBe(false);
+      expect(useScoringStore.getState().showNewBowlerModal).toBe(false);
+    });
+
+    it('reopens Innings 1 play when undoLastBall is called during MatchStatus.InningsBreak', async () => {
+      const { recordBallWithUpdates, getLastBall, undoBallWithUpdates } = await import('@/lib/firestore-service');
+      let savedPayload: any = null;
+      (recordBallWithUpdates as any).mockImplementationOnce(async (payload: any) => {
+        savedPayload = payload;
+      });
+
+      mockMatch.settings.totalOvers = 1; // 6 legal balls
+      mockMatch.score.legalBallsCount = 5;
+      mockMatch.score.overs = 0.5;
+      mockMatch.score.runs = 10;
+      mockInnings.totalRuns = 10;
+      mockInnings.totalLegalBalls = 5;
+      mockInnings.totalOvers = 0.5;
+      useScoringStore.setState({ ballSequence: 6, currentOverBalls: 5 });
+
+      await useScoringStore.getState().recordBall({
+        matchId: 'match_123',
+        match: mockMatch,
+        innings: mockInnings,
+        runsBat: 2,
+        extras: { type: null, runs: 0 },
+        isWicket: false,
+        dismissal: null,
+      });
+
+      expect(savedPayload.matchUpdate.status).toBe(MatchStatus.InningsBreak);
+
+      (getLastBall as any).mockResolvedValueOnce(savedPayload.ball);
+      const breakMatch: Match = { ...mockMatch, ...savedPayload.matchUpdate };
+
+      await useScoringStore.getState().undoLastBall('match_123', breakMatch);
+
+      expect(undoBallWithUpdates).toHaveBeenCalledWith(
+        'match_123',
+        'inn1_b006',
+        1,
+        expect.objectContaining({
+          status: MatchStatus.Live,
+          result: null,
+          score: expect.objectContaining({
+            runs: 10,
+            legalBallsCount: 5,
+            requiredRunRate: null,
+          }),
+        }),
+        expect.objectContaining({
+          status: InningsStatus.InProgress,
+          totalLegalBalls: 5,
+        }),
+      );
+    });
+
+    it('startSecondInnings creates innings 2, swaps batting/bowling teams, sets target & resets queues/state', async () => {
+      const { createInnings, updateMatch } = await import('@/lib/firestore-service');
+
+      const breakMatch: Match = {
+        ...mockMatch,
+        status: MatchStatus.InningsBreak,
+        currentInnings: 1,
+        settings: { ...mockMatch.settings, totalOvers: 5 },
+        retiredBatsmen: ['p2'],
+        recentBalls: [
+          { ballId: 'inn1_b029', display: '1', isWicket: false, isBoundary: false, isExtra: false },
+          { ballId: 'inn1_b030', display: '4', isWicket: false, isBoundary: true, isExtra: false },
+        ],
+        lastBallId: 'inn1_b030',
+      };
+      const inn1: Innings = {
+        ...mockInnings,
+        inningsNumber: 1,
+        battingTeam: 'team2',
+        bowlingTeam: 'team1',
+        totalRuns: 45,
+        totalWickets: 3,
+        totalOvers: 5,
+        totalLegalBalls: 30,
+        status: InningsStatus.Completed,
+      };
+
+      useMatchStore.setState({ match: breakMatch, innings1: inn1, currentInnings: inn1 });
+      useScoringStore.setState({
+        ballSequence: 31,
+        currentOverBalls: 4,
+        undoDepth: 2,
+        showNewBowlerModal: true,
+        pendingNewBowler: true,
+      });
+
+      await useScoringStore.getState().startSecondInnings('match_123', breakMatch, inn1);
+
+      expect(createInnings).toHaveBeenCalledWith('match_123', 2, 'team1', 'team2');
+      expect(updateMatch).toHaveBeenCalledWith(
+        'match_123',
+        expect.objectContaining({
+          status: MatchStatus.Setup,
+          currentInnings: 2,
+          score: {
+            runs: 0,
+            wickets: 0,
+            overs: 0,
+            legalBallsCount: 0,
+            currentRunRate: 0,
+            requiredRunRate: 9.2,
+            target: 46,
+          },
+          striker: null,
+          nonStriker: null,
+          currentBowler: null,
+          recentBalls: [],
+          lastBallId: null,
+          retiredBatsmen: [],
+          result: null,
+        }),
+      );
+
+      expect(useScoringStore.getState().ballSequence).toBe(1);
+      expect(useScoringStore.getState().currentOverBalls).toBe(0);
+      expect(useScoringStore.getState().undoDepth).toBe(0);
+      expect(useScoringStore.getState().showNewBowlerModal).toBe(false);
+      expect(useScoringStore.getState().pendingNewBowler).toBe(false);
+      expect(useMatchStore.getState().match?.currentInnings).toBe(2);
+      expect(useMatchStore.getState().currentInnings?.inningsNumber).toBe(2);
+      expect(useMatchStore.getState().currentInnings?.battingTeam).toBe('team1');
+    });
+
+    it('completes match mid-over with wicket margin when Innings 2 reaches target', async () => {
+      const { recordBallWithUpdates } = await import('@/lib/firestore-service');
+      let capturedPayload: any = null;
+      (recordBallWithUpdates as any).mockImplementationOnce(async (payload: any) => {
+        capturedPayload = payload;
+      });
+
+      const inn1: Innings = {
+        ...mockInnings,
+        inningsNumber: 1,
+        battingTeam: 'team1',
+        bowlingTeam: 'team2',
+        totalRuns: 80,
+        totalWickets: 4,
+        totalOvers: 10,
+        totalLegalBalls: 60,
+        status: InningsStatus.Completed,
+      };
+
+      mockMatch.currentInnings = 2;
+      mockMatch.settings.playersPerSide = 6; // max 5 wickets -> 5 - 2 = 3 wickets left
+      mockMatch.toss = { winnerTeam: 'team1', decision: TossDecision.Bat };
+      mockMatch.score = {
+        runs: 78,
+        wickets: 2,
+        overs: 6.2,
+        legalBallsCount: 38,
+        currentRunRate: 12.32,
+        requiredRunRate: 0.82,
+        target: 81,
+      };
+      mockMatch.striker = {
+        id: 'p3',
+        name: 'Titans Opener',
+        runs: 30,
+        balls: 20,
+        fours: 3,
+        sixes: 1,
+        strikeRate: 150,
+      };
+      mockMatch.nonStriker = {
+        id: 'p4',
+        name: 'Titans Partner',
+        runs: 25,
+        balls: 18,
+        fours: 2,
+        sixes: 0,
+        strikeRate: 138.89,
+      };
+      mockMatch.currentBowler = {
+        id: 'p1',
+        name: 'Warriors Bowler',
+        overs: 2.2,
+        maidens: 0,
+        runsConceded: 20,
+        wickets: 1,
+        economyRate: 8.57,
+      };
+
+      const inn2: Innings = {
+        ...mockInnings,
+        inningsNumber: 2,
+        battingTeam: 'team2',
+        bowlingTeam: 'team1',
+        totalRuns: 78,
+        totalWickets: 2,
+        totalOvers: 6.2,
+        totalLegalBalls: 38,
+        battingCard: [
+          {
+            playerId: 'p3',
+            playerName: 'Titans Opener',
+            runs: 30,
+            balls: 20,
+            fours: 3,
+            sixes: 1,
+            strikeRate: 150,
+            isOut: false,
+            howOut: 'not out',
+            battingPosition: 3,
+          },
+        ],
+        bowlingCard: [
+          {
+            playerId: 'p1',
+            playerName: 'Warriors Bowler',
+            overs: 2.2,
+            maidens: 0,
+            runsConceded: 20,
+            wickets: 1,
+            economyRate: 8.57,
+          },
+        ],
+        partnerships: [
+          {
+            wicketNumber: 3,
+            batter1Id: 'p3',
+            batter1Name: 'Titans Opener',
+            batter2Id: 'p4',
+            batter2Name: 'Titans Partner',
+            totalRuns: 30,
+            batter1Runs: 18,
+            batter2Runs: 12,
+            extras: 0,
+            batter1Balls: 10,
+            batter2Balls: 8,
+            totalBalls: 18,
+            startTeamScore: 48,
+            endTeamScore: null,
+            endReason: null,
+          },
+        ],
+      };
+
+      useMatchStore.setState({ match: mockMatch, innings1: inn1, innings2: inn2, currentInnings: inn2 });
+
+      await useScoringStore.getState().recordBall({
+        matchId: 'match_123',
+        match: mockMatch,
+        innings: inn2,
+        runsBat: 4,
+        extras: { type: null, runs: 0 },
+        isWicket: false,
+        dismissal: null,
+      });
+
+      expect(capturedPayload.inningsUpdate.status).toBe(InningsStatus.Completed);
+      expect(capturedPayload.inningsUpdate.partnerships[0]).toEqual(
+        expect.objectContaining({
+          endReason: 'innings_end',
+          endTeamScore: 82,
+        }),
+      );
+      expect(capturedPayload.matchUpdate.status).toBe(MatchStatus.Completed);
+      expect(capturedPayload.matchUpdate.score.requiredRunRate).toBeNull();
+      expect(capturedPayload.matchUpdate.result).toEqual({
+        winner: 'team2',
+        margin: '3 wickets',
+        resultText: 'Titans won by 3 wickets',
+      });
+    });
+
+    it('completes match with runs margin (skip-toss team2 batted first) and tie via getInnings fallback', async () => {
+      const { recordBallWithUpdates, getInnings } = await import('@/lib/firestore-service');
+      const capturedPayloads: any[] = [];
+      (recordBallWithUpdates as any).mockImplementation(async (payload: any) => {
+        capturedPayloads.push(payload);
+      });
+
+      const inn1Stored: Innings = {
+        ...mockInnings,
+        inningsNumber: 1,
+        battingTeam: 'team2',
+        bowlingTeam: 'team1',
+        totalRuns: 50,
+        totalWickets: 4,
+        totalOvers: 2,
+        totalLegalBalls: 12,
+        status: InningsStatus.Completed,
+      };
+      (getInnings as any).mockResolvedValue(inn1Stored);
+
+      // Defending win: team2 batted first (50), team1 reaches 47 on final ball (overs exhausted)
+      mockMatch.toss = null;
+      mockMatch.currentInnings = 2;
+      mockMatch.settings.totalOvers = 2; // 12 balls
+      mockMatch.score = {
+        runs: 45,
+        wickets: 2,
+        overs: 1.5,
+        legalBallsCount: 11,
+        currentRunRate: 24.55,
+        requiredRunRate: 36,
+        target: 51,
+      };
+      mockMatch.currentBowler!.overs = 1.5;
+
+      const inn2Defend: Innings = {
+        ...mockInnings,
+        inningsNumber: 2,
+        battingTeam: 'team1',
+        bowlingTeam: 'team2',
+        totalRuns: 45,
+        totalWickets: 2,
+        totalOvers: 1.5,
+        totalLegalBalls: 11,
+        partnerships: [],
+      };
+
+      await useScoringStore.getState().recordBall({
+        matchId: 'match_123',
+        match: mockMatch,
+        innings: inn2Defend,
+        runsBat: 2,
+        extras: { type: null, runs: 0 },
+        isWicket: false,
+        dismissal: null,
+      });
+
+      expect(getInnings).toHaveBeenCalledWith('match_123', 1);
+      expect(capturedPayloads[0].matchUpdate.status).toBe(MatchStatus.Completed);
+      expect(capturedPayloads[0].matchUpdate.result).toEqual({
+        winner: 'team2',
+        margin: '3 runs',
+        resultText: 'Titans won by 3 runs',
+      });
+
+      // Reset store sequence and verify tie on final ball (50 vs 50)
+      useScoringStore.getState().reset();
+      mockMatch.score.runs = 49;
+      inn2Defend.totalRuns = 49;
+
+      await useScoringStore.getState().recordBall({
+        matchId: 'match_123',
+        match: mockMatch,
+        innings: inn2Defend,
+        runsBat: 1,
+        extras: { type: null, runs: 0 },
+        isWicket: false,
+        dismissal: null,
+      });
+
+      expect(capturedPayloads[1].matchUpdate.status).toBe(MatchStatus.Completed);
+      expect(capturedPayloads[1].matchUpdate.result).toEqual({
+        winner: 'tie',
+        margin: '0',
+        resultText: 'Match tied',
+      });
+    });
+
+    it('reopens MatchStatus.Completed and clears result when undoLastBall undoes the winning ball', async () => {
+      const { recordBallWithUpdates, getLastBall, undoBallWithUpdates } = await import('@/lib/firestore-service');
+      let savedPayload: any = null;
+      (recordBallWithUpdates as any).mockImplementationOnce(async (payload: any) => {
+        savedPayload = payload;
+      });
+
+      const inn1: Innings = {
+        ...mockInnings,
+        inningsNumber: 1,
+        battingTeam: 'team1',
+        bowlingTeam: 'team2',
+        totalRuns: 50,
+        totalWickets: 5,
+        totalOvers: 5,
+        totalLegalBalls: 30,
+        status: InningsStatus.Completed,
+      };
+      useMatchStore.setState({ innings1: inn1 });
+
+      mockMatch.currentInnings = 2;
+      mockMatch.settings.totalOvers = 5; // 30 balls
+      mockMatch.toss = { winnerTeam: 'team1', decision: TossDecision.Bat };
+      mockMatch.score = {
+        runs: 48,
+        wickets: 1,
+        overs: 1.5,
+        legalBallsCount: 11,
+        currentRunRate: 26.18,
+        requiredRunRate: 0.95,
+        target: 51,
+      };
+
+      const inn2: Innings = {
+        ...mockInnings,
+        inningsNumber: 2,
+        battingTeam: 'team2',
+        bowlingTeam: 'team1',
+        totalRuns: 48,
+        totalWickets: 1,
+        totalOvers: 1.5,
+        totalLegalBalls: 11,
+        partnerships: [],
+      };
+      useScoringStore.setState({ ballSequence: 12, currentOverBalls: 5 });
+
+      await useScoringStore.getState().recordBall({
+        matchId: 'match_123',
+        match: mockMatch,
+        innings: inn2,
+        runsBat: 4,
+        extras: { type: null, runs: 0 },
+        isWicket: false,
+        dismissal: null,
+      });
+
+      expect(savedPayload.matchUpdate.status).toBe(MatchStatus.Completed);
+      expect(savedPayload.matchUpdate.result).not.toBeNull();
+
+      (getLastBall as any).mockResolvedValueOnce(savedPayload.ball);
+      const completedMatch: Match = { ...mockMatch, ...savedPayload.matchUpdate };
+
+      await useScoringStore.getState().undoLastBall('match_123', completedMatch);
+
+      expect(undoBallWithUpdates).toHaveBeenCalledWith(
+        'match_123',
+        'inn2_b012',
+        2,
+        expect.objectContaining({
+          status: MatchStatus.Live,
+          result: null,
+          score: expect.objectContaining({
+            runs: 48,
+            legalBallsCount: 11,
+            requiredRunRate: 0.95,
+          }),
+        }),
+        expect.objectContaining({
+          status: InningsStatus.InProgress,
+          totalRuns: 48,
+          totalLegalBalls: 11,
+        }),
       );
     });
   });

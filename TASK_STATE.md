@@ -1,7 +1,7 @@
 # TASK_STATE.md — Cricket Scorer App
 
 ## 1. Current Objective
-Phase 5 — All 3 batches complete! Build passes, 70 tests pass. Ready for Innings 2 transition & Match Completion flow.
+Phase 6 — Innings 2 Transition & Match Completion Flow (Batch 1 completed; ready for Batch 2). Build passes, 80 tests pass.
 
 ---
 
@@ -52,21 +52,25 @@ Phase 5 — All 3 batches complete! Build passes, 70 tests pass. Ready for Innin
 - [x] **Batch 2**: Event-driven batting partnerships (`innings.partnerships[]`, lifecycle, extras/balls tracking, undo restoration, live `P'SHIP` display)
 - [x] **Batch 3**: Race condition fix for rapid consecutive taps (FIFO scoring queue, authoritative working state, `legalBallsCount % 6` over completion, `matchStore` stable innings subscription, `ballSequence` sync)
 
+### Phase 6 — Innings 2 Transition, Match Completion & Dual-Innings Flow
+- [x] **Batch 1**: Domain logic (`determineMatchResult` skip-toss fix, `isMatchComplete`), dual-innings `matchStore` (`innings1` + `innings2`), `scoringStore` state transitions (`InningsBreak`, `startSecondInnings`, `Completed`, undo across transitions)
+- [ ] **Batch 2**: `ScoringPage` Innings Break panel, Innings 2 `OpeningPlayersModal` reset/context, Match Result banner, undo recovery, spectator gating (`isScorer`)
+- [ ] **Batch 3**: Collapsible 2-innings `Scorecard.tsx` panels, `OversList` Innings-2 sync, `HomePage`/`LivePage` route & badge cleanup, `HistoryPage`, dead `MatchViewPage` removal
+
 ---
 
 ## 3. Remaining Work
 - [x] Complete Phase 4 batches 1 through 9 in sequential micro-batches.
 - [x] Complete Phase 5 batches 1 through 3 sequentially.
-- [ ] Innings 2 transition & Match Completion flow (`InningsBreak` -> Innings 2 with `target` -> `Completed` via `determineMatchResult`).
-- [ ] **Deferred Lower-Priority Items** (To be tackled AFTER resolving Phase 5 bugs):
-  - [ ] Phase D2–D4: Scorecard collapsible innings panels redesign (Cricbuzz-style), `matchStore` subscription to `innings2`, and passing both innings in `MatchViewPage`.
+- [ ] Complete Phase 6 batches 1 through 3 sequentially (covers Innings 2 transition, Match Completion, and Phase D2–D4 Scorecard redesign).
+- [ ] **Deferred Lower-Priority Items** (To be tackled AFTER Phase 6):
   - [ ] Phase H2–H3: Google Sign-In linking for anonymous users (`authStore.linkWithGoogle` and banner in `MatchSetupPage`).
   - [ ] Deploy Firestore composite index (`firebase deploy --only firestore:indexes`).
 
 ---
 
 ## 4. Exact Next Step
-Proceed to Innings 2 transition & Match Completion flow (plus cleaning up leftover `/match/:id/score` link in `LivePage.tsx`) once Phase 5 Batch 3 is verified.
+Implement **Phase 6 — Batch 2** (`ScoringPage` Innings Break panel, Innings 2 `OpeningPlayersModal` reset/context, Match Result banner, undo recovery, and spectator gating).
 
 ---
 
