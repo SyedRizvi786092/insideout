@@ -1,7 +1,7 @@
 # TASK_STATE.md — Cricket Scorer App
 
 ## 1. Current Objective
-Phase 5 — Batches 1 & 2 complete! Build passes, 65 tests pass. Next: Batch 3 (Rapid-Tap Scoring Queue & Race Condition Fix).
+Phase 5 — All 3 batches complete! Build passes, 70 tests pass. Ready for Innings 2 transition & Match Completion flow.
 
 ---
 
@@ -50,13 +50,13 @@ Phase 5 — Batches 1 & 2 complete! Build passes, 65 tests pass. Next: Batch 3 (
 ### Phase 5 — Post-Testing Critical Fixes & Refactors
 - [x] **Batch 1**: Run Out End strike placement (`runOutEnd`) + non-striker `battingCard` dismissal fix
 - [x] **Batch 2**: Event-driven batting partnerships (`innings.partnerships[]`, lifecycle, extras/balls tracking, undo restoration, live `P'SHIP` display)
-- [ ] **Batch 3**: Race condition fix for rapid consecutive taps (FIFO scoring queue, authoritative working state, `legalBallsCount % 6` over completion, `matchStore` stable innings subscription, `ballSequence` sync)
+- [x] **Batch 3**: Race condition fix for rapid consecutive taps (FIFO scoring queue, authoritative working state, `legalBallsCount % 6` over completion, `matchStore` stable innings subscription, `ballSequence` sync)
 
 ---
 
 ## 3. Remaining Work
 - [x] Complete Phase 4 batches 1 through 9 in sequential micro-batches.
-- [ ] Complete Phase 5 batch 3.
+- [x] Complete Phase 5 batches 1 through 3 sequentially.
 - [ ] Innings 2 transition & Match Completion flow (`InningsBreak` -> Innings 2 with `target` -> `Completed` via `determineMatchResult`).
 - [ ] **Deferred Lower-Priority Items** (To be tackled AFTER resolving Phase 5 bugs):
   - [ ] Phase D2–D4: Scorecard collapsible innings panels redesign (Cricbuzz-style), `matchStore` subscription to `innings2`, and passing both innings in `MatchViewPage`.
@@ -66,7 +66,7 @@ Phase 5 — Batches 1 & 2 complete! Build passes, 65 tests pass. Next: Batch 3 (
 ---
 
 ## 4. Exact Next Step
-Proceed to **Phase 5 — Batch 3 (Rapid-Tap Scoring Queue & Race Condition Fix)** after verifying Batch 2.
+Proceed to Innings 2 transition & Match Completion flow (plus cleaning up leftover `/match/:id/score` link in `LivePage.tsx`) once Phase 5 Batch 3 is verified.
 
 ---
 

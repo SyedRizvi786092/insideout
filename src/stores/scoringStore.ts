@@ -7,13 +7,16 @@ import {
   Dismissal,
   PreviousState,
   RecentBallDisplay,
+  ActiveBowlerInfo,
   ExtraType,
   InningsStatus,
+  MatchStatus,
 } from '@/types/cricket';
 import {
   recordBallWithUpdates,
   undoBallWithUpdates,
   getLastBall,
+  getInningsBalls,
   updateMatch,
   updateInnings,
 } from '@/lib/firestore-service';
@@ -30,6 +33,7 @@ import {
   isLegalDelivery,
   createPartnershipEntry,
 } from '@/lib/cricket';
+import { useMatchStore } from '@/stores/matchStore';
 
 interface RecordBallParams {
   matchId: string;
@@ -56,9 +60,16 @@ interface ScoringState {
 
   recordBall: (params: RecordBallParams) => Promise<void>;
   undoLastBall: (matchId: string, match: Match) => Promise<void>;
+  syncBallSequence: (matchId: string, inningsNumber: 1 | 2, legalBallsCount?: number) => Promise<void>;
   startNewOver: () => void;
   retireHurt: (matchId: string, match: Match, batsmanId: string, innings?: Innings) => Promise<void>;
   bringInBatsman: (params: {
+    matchId: string;
+    match: Match;
+    innings: Innings;
+    player: { id: string; name: string };
+  }) => Promise<void>;
+  selectNewBowler: (params: {
     matchId: string;
     match: Match;
     innings: Innings;
@@ -84,6 +95,64 @@ function rawBowlerBalls(overs: number): number {
   return Math.floor(overs) * 6 + Math.round((overs % 1) * 10);
 }
 
+// ─── Sequential FIFO Scoring Queue & Authoritative Working State ──────────────
+
+interface WorkingContext {
+  matchId: string;
+  match: Match;
+  innings: Innings | null;
+}
+
+let scoringQueue: Promise<void> = Promise.resolve();
+let pendingTasks = 0;
+let workingContext: WorkingContext | null = null;
+
+async function enqueueScoringTask<T>(fn: () => Promise<T>): Promise<T> {
+  pendingTasks += 1;
+  const run = scoringQueue.then(fn, fn);
+  scoringQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  try {
+    return await run;
+  } finally {
+    pendingTasks -= 1;
+    if (pendingTasks === 0) {
+      workingContext = null;
+    }
+  }
+}
+
+function resolveWorkingContext(
+  matchId: string,
+  fallbackMatch: Match,
+  fallbackInnings: Innings | null,
+): { match: Match; innings: Innings | null } {
+  if (workingContext && workingContext.matchId === matchId) {
+    return {
+      match: workingContext.match,
+      innings: workingContext.innings ?? fallbackInnings,
+    };
+  }
+  const storeState = useMatchStore.getState();
+  if (storeState.match?.id === matchId) {
+    return {
+      match: storeState.match,
+      innings: storeState.currentInnings ?? fallbackInnings,
+    };
+  }
+  return { match: fallbackMatch, innings: fallbackInnings };
+}
+
+function commitWorkingContext(matchId: string, nextMatch: Match, nextInnings: Innings | null): void {
+  workingContext = { matchId, match: nextMatch, innings: nextInnings };
+  const storeState = useMatchStore.getState();
+  if (storeState.match?.id === matchId) {
+    storeState.applyOptimisticUpdate(nextMatch, nextInnings ?? undefined);
+  }
+}
+
 export const useScoringStore = create<ScoringState>((set, get) => ({
   isScoring: false,
   ballSequence: 1,
@@ -97,549 +166,705 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
 
   recordBall: async ({
     matchId,
-    match,
-    innings,
+    match: fallbackMatch,
+    innings: fallbackInnings,
     runsBat,
     extras,
     isWicket,
     dismissal,
   }) => {
-    if (!match.striker || !match.nonStriker || !match.currentBowler) {
-      throw new Error('Missing active players');
-    }
+    return enqueueScoringTask(async () => {
+      const resolved = resolveWorkingContext(matchId, fallbackMatch, fallbackInnings);
+      const match = resolved.match;
+      const innings = resolved.innings ?? fallbackInnings;
 
-    const isLegal = isLegalDelivery(extras.type);
-
-    // Total runs for this delivery
-    let totalRuns = runsBat;
-    if (extras.type === ExtraType.Wide || extras.type === ExtraType.NoBall) {
-      totalRuns += extras.runs || 1; // Wide/NB default to 1 run penalty + any extras
-    } else if (extras.type === ExtraType.Bye || extras.type === ExtraType.LegBye) {
-      totalRuns += extras.runs;
-    }
-
-    // Previous State Snapshot — captures everything needed to fully undo this ball
-    const previousState: PreviousState = {
-      runs: match.score.runs,
-      wickets: match.score.wickets,
-      overs: match.score.overs,
-      legalBallsCount: match.score.legalBallsCount,
-      strikerId: match.striker.id,
-      nonStrikerId: match.nonStriker.id,
-      striker: { ...match.striker },
-      nonStriker: { ...match.nonStriker },
-      bowler: { ...match.currentBowler },
-      recentBalls: [...match.recentBalls],
-      // Chain link: points to the ball that preceded this one, enabling multi-undo
-      previousBallId: match.lastBallId,
-      // Full innings snapshot so undo restores the scorecard correctly (Bug #10)
-      battingCard: innings.battingCard.map(e => ({ ...e })),
-      bowlingCard: innings.bowlingCard.map(e => ({ ...e })),
-      extras: { ...innings.extras },
-      fallOfWickets: innings.fallOfWickets.map(e => ({ ...e })),
-      partnerships: (innings.partnerships || []).map(p => ({ ...p })),
-    };
-
-    const { ballSequence, currentOverBalls } = get();
-
-    // Calculate new legal balls and overs
-    const newLegalBallsCount = isLegal ? match.score.legalBallsCount + 1 : match.score.legalBallsCount;
-    const newOvers = formatOvers(newLegalBallsCount);
-
-    // Create the Ball object — use pre-delivery legalBallsCount so the 6th legal ball stays in the same over
-    const ballId = generateBallId(match.currentInnings, ballSequence);
-    const overNumber = Math.floor(match.score.legalBallsCount / 6);
-
-    const ball: Ball = {
-      id: ballId,
-      innings: match.currentInnings,
-      overNumber,
-      ballInOver: isLegal ? currentOverBalls + 1 : currentOverBalls,
-      ballSequence,
-      batsmanId: match.striker.id,
-      bowlerId: match.currentBowler.id,
-      runsBat,
-      extras,
-      totalRuns,
-      isLegalDelivery: isLegal,
-      isWicket,
-      dismissal,
-      previousState,
-      timestamp: new Date(),
-    };
-
-    // Calculate new team score
-    const newTeamRuns = match.score.runs + totalRuns;
-    const newWickets = isWicket ? match.score.wickets + 1 : match.score.wickets;
-
-    // Run Rates
-    const currentRunRate = calculateRunRate(newTeamRuns, newLegalBallsCount);
-    const requiredRunRate = match.score.target
-      ? calculateRequiredRunRate(match.score.target, newTeamRuns, (match.settings.totalOvers * 6) - newLegalBallsCount)
-      : null;
-
-    // Batting Updates (Striker)
-    const runsForBatsman = (extras.type === ExtraType.Wide || extras.type === ExtraType.Bye || extras.type === ExtraType.LegBye) ? 0 : runsBat;
-    const ballsFacedForBatsman = extras.type === ExtraType.Wide ? 0 : 1;
-
-    const newStriker = { ...match.striker };
-    newStriker.runs += runsForBatsman;
-    newStriker.balls += ballsFacedForBatsman;
-    if (runsForBatsman === 4) newStriker.fours += 1;
-    if (runsForBatsman === 6) newStriker.sixes += 1;
-    newStriker.strikeRate = calculateStrikeRate(newStriker.runs, newStriker.balls);
-
-    // Bowling Updates — FIX: compute raw ball count first, THEN increment once
-    const newBowler = { ...match.currentBowler };
-    const runsAgainstBowler = (extras.type === ExtraType.Bye || extras.type === ExtraType.LegBye) ? 0 : totalRuns;
-    newBowler.runsConceded += runsAgainstBowler;
-    if (isLegal) {
-      // rawBowlerBalls converts display format (e.g. 2.4) to raw count (e.g. 16)
-      // then we add 1 and convert back to display format — no double-call
-      newBowler.overs = formatOvers(rawBowlerBalls(newBowler.overs) + 1);
-    }
-    if (isWicket && dismissal?.type !== 'run_out') {
-      newBowler.wickets += 1;
-    }
-    const totalBowlerLegalBalls = rawBowlerBalls(newBowler.overs);
-    newBowler.economyRate = calculateEconomyRate(newBowler.runsConceded, totalBowlerLegalBalls);
-
-    // Strike Rotation
-    const rotate = shouldRotateStrike(runsBat, extras);
-    let nextStriker = rotate ? match.nonStriker : newStriker;
-    let nextNonStriker = rotate ? newStriker : match.nonStriker;
-
-    // Handle end of over rotation
-    const isEndOfOver = isLegal && (currentOverBalls + 1) === 6;
-    if (isEndOfOver) {
-      const temp = nextStriker;
-      nextStriker = nextNonStriker;
-      nextNonStriker = temp;
-    }
-
-    // Recent Balls Display
-    const ballDisplay: RecentBallDisplay = {
-      ballId,
-      display: formatBallDisplay({ runsBat, extras, isWicket, totalRuns }),
-      isWicket,
-      isBoundary: runsBat === 4 || runsBat === 6,
-      isExtra: extras.type !== null,
-    };
-
-    const newRecentBalls = [...match.recentBalls, ballDisplay];
-
-    // Update Innings Data
-    const newBattingCard = [...innings.battingCard];
-    const updateBattingCard = (activeBatsman: typeof match.striker, isOut: boolean, howOut: string) => {
-      const idx = newBattingCard.findIndex(b => b.playerId === activeBatsman.id);
-      if (idx >= 0) {
-        newBattingCard[idx] = {
-          ...newBattingCard[idx],
-          runs: activeBatsman.runs,
-          balls: activeBatsman.balls,
-          fours: activeBatsman.fours,
-          sixes: activeBatsman.sixes,
-          strikeRate: activeBatsman.strikeRate,
-          isOut,
-          howOut: isOut ? howOut : newBattingCard[idx].howOut,
-        };
+      // Guard against rapid extra taps arriving after an over ended, wicket fell, or innings finished
+      const storeSnapshot = get();
+      if (
+        storeSnapshot.showNewBowlerModal ||
+        storeSnapshot.showNewBatsmanModal ||
+        storeSnapshot.pendingNewBowler ||
+        innings.status === InningsStatus.Completed ||
+        match.status !== MatchStatus.Live
+      ) {
+        return;
       }
-    };
 
-    let howOut = 'not out';
-    if (isWicket && dismissal) {
-      const bowlerName = match.currentBowler.name;
-      const fielderName = dismissal.fielderId; // stores the fielder's display name
-      switch (dismissal.type) {
-        case 'bowled':
-          howOut = `b ${bowlerName}`;
-          break;
-        case 'caught':
-          howOut = fielderName ? `c ${fielderName} b ${bowlerName}` : `c & b ${bowlerName}`;
-          break;
-        case 'stumped':
-          howOut = fielderName ? `st ${fielderName} b ${bowlerName}` : `st b ${bowlerName}`;
-          break;
-        case 'run_out':
-          howOut = fielderName ? `Run Out (${fielderName})` : 'Run Out';
-          break;
-        case 'hit_wicket':
-          howOut = `Hit Wicket b ${bowlerName}`;
-          break;
+      if (!match.striker || !match.nonStriker || !match.currentBowler) {
+        throw new Error('Missing active players');
       }
-    }
 
-    updateBattingCard(newStriker, isWicket && dismissal?.batsmanOutId === newStriker.id, howOut);
-    if (isWicket && dismissal?.batsmanOutId === match.nonStriker.id) {
-      // Non-striker is only out via run out; include fielder name if available
-      const runOutText = dismissal.fielderId ? `Run Out (${dismissal.fielderId})` : 'Run Out';
-      updateBattingCard(match.nonStriker, true, runOutText);
-    }
+      const isLegal = isLegalDelivery(extras.type);
 
-    const newBowlingCard = [...innings.bowlingCard];
-    const bowlerIdx = newBowlingCard.findIndex(b => b.playerId === newBowler.id);
-    if (bowlerIdx >= 0) {
-      newBowlingCard[bowlerIdx] = {
-        ...newBowlingCard[bowlerIdx],
-        overs: newBowler.overs,
-        runsConceded: newBowler.runsConceded,
-        wickets: newBowler.wickets,
-        economyRate: newBowler.economyRate,
+      // Total runs for this delivery
+      let totalRuns = runsBat;
+      if (extras.type === ExtraType.Wide || extras.type === ExtraType.NoBall) {
+        totalRuns += extras.runs || 1; // Wide/NB default to 1 run penalty + any extras
+      } else if (extras.type === ExtraType.Bye || extras.type === ExtraType.LegBye) {
+        totalRuns += extras.runs;
+      }
+
+      // Previous State Snapshot — captures everything needed to fully undo this ball
+      const previousState: PreviousState = {
+        runs: match.score.runs,
+        wickets: match.score.wickets,
+        overs: match.score.overs,
+        legalBallsCount: match.score.legalBallsCount,
+        strikerId: match.striker.id,
+        nonStrikerId: match.nonStriker.id,
+        striker: { ...match.striker },
+        nonStriker: { ...match.nonStriker },
+        bowler: { ...match.currentBowler },
+        recentBalls: [...match.recentBalls],
+        // Chain link: points to the ball that preceded this one, enabling multi-undo
+        previousBallId: match.lastBallId,
+        // Full innings snapshot so undo restores the scorecard correctly (Bug #10)
+        battingCard: innings.battingCard.map((e) => ({ ...e })),
+        bowlingCard: innings.bowlingCard.map((e) => ({ ...e })),
+        extras: { ...innings.extras },
+        fallOfWickets: innings.fallOfWickets.map((e) => ({ ...e })),
+        partnerships: (innings.partnerships || []).map((p) => ({ ...p })),
       };
-    } else {
-      newBowlingCard.push({
-        playerId: newBowler.id,
-        playerName: newBowler.name,
-        overs: newBowler.overs,
-        maidens: 0,
-        runsConceded: newBowler.runsConceded,
-        wickets: newBowler.wickets,
-        economyRate: newBowler.economyRate,
-      });
-    }
 
-    const newExtrasBreakdown = { ...innings.extras };
-    if (extras.type === ExtraType.Wide) newExtrasBreakdown.wides += extras.runs || 1;
-    if (extras.type === ExtraType.NoBall) newExtrasBreakdown.noBalls += extras.runs || 1;
-    if (extras.type === ExtraType.Bye) newExtrasBreakdown.byes += extras.runs;
-    if (extras.type === ExtraType.LegBye) newExtrasBreakdown.legByes += extras.runs;
-    newExtrasBreakdown.total = newExtrasBreakdown.wides + newExtrasBreakdown.noBalls + newExtrasBreakdown.byes + newExtrasBreakdown.legByes;
+      const { ballSequence } = get();
 
-    const newFallOfWickets = [...innings.fallOfWickets];
-    if (isWicket && dismissal) {
-      const batsmanOutId = dismissal.batsmanOutId;
-      const batsmanOutName = batsmanOutId === newStriker.id ? newStriker.name : match.nonStriker.name;
-      newFallOfWickets.push({
-        wicketNumber: newWickets,
-        score: newTeamRuns,
-        overs: newOvers,
-        batsmanId: batsmanOutId,
-        batsmanName: batsmanOutName,
-      });
-    }
+      // Calculate new legal balls and overs directly from authoritative legalBallsCount
+      const preDeliveryOverBalls = match.score.legalBallsCount % 6;
+      const newLegalBallsCount = isLegal ? match.score.legalBallsCount + 1 : match.score.legalBallsCount;
+      const newOvers = formatOvers(newLegalBallsCount);
 
-    const inningsComplete = isInningsComplete(newWickets, newLegalBallsCount, match.settings.totalOvers, match.settings.playersPerSide);
+      // Create the Ball object — use pre-delivery legalBallsCount so the 6th legal ball stays in the same over
+      const ballId = generateBallId(match.currentInnings, ballSequence);
+      const overNumber = Math.floor(match.score.legalBallsCount / 6);
 
-    // Event-driven partnership update
-    const newPartnerships = (innings.partnerships || []).map((p) => ({ ...p }));
-    let activePartnershipIdx = -1;
-    for (let i = newPartnerships.length - 1; i >= 0; i--) {
-      if (newPartnerships[i].endReason === null) {
-        activePartnershipIdx = i;
-        break;
+      const ball: Ball = {
+        id: ballId,
+        innings: match.currentInnings,
+        overNumber,
+        ballInOver: isLegal ? preDeliveryOverBalls + 1 : preDeliveryOverBalls,
+        ballSequence,
+        batsmanId: match.striker.id,
+        bowlerId: match.currentBowler.id,
+        runsBat,
+        extras,
+        totalRuns,
+        isLegalDelivery: isLegal,
+        isWicket,
+        dismissal,
+        previousState,
+        timestamp: new Date(),
+      };
+
+      // Calculate new team score
+      const newTeamRuns = match.score.runs + totalRuns;
+      const newWickets = isWicket ? match.score.wickets + 1 : match.score.wickets;
+
+      // Run Rates
+      const currentRunRate = calculateRunRate(newTeamRuns, newLegalBallsCount);
+      const requiredRunRate = match.score.target
+        ? calculateRequiredRunRate(match.score.target, newTeamRuns, match.settings.totalOvers * 6 - newLegalBallsCount)
+        : null;
+
+      // Batting Updates (Striker)
+      const runsForBatsman =
+        extras.type === ExtraType.Wide || extras.type === ExtraType.Bye || extras.type === ExtraType.LegBye
+          ? 0
+          : runsBat;
+      const ballsFacedForBatsman = extras.type === ExtraType.Wide ? 0 : 1;
+
+      const newStriker = { ...match.striker };
+      newStriker.runs += runsForBatsman;
+      newStriker.balls += ballsFacedForBatsman;
+      if (runsForBatsman === 4) newStriker.fours += 1;
+      if (runsForBatsman === 6) newStriker.sixes += 1;
+      newStriker.strikeRate = calculateStrikeRate(newStriker.runs, newStriker.balls);
+
+      // Bowling Updates — compute raw ball count first, THEN increment once
+      const newBowler = { ...match.currentBowler };
+      const runsAgainstBowler =
+        extras.type === ExtraType.Bye || extras.type === ExtraType.LegBye ? 0 : totalRuns;
+      newBowler.runsConceded += runsAgainstBowler;
+      if (isLegal) {
+        newBowler.overs = formatOvers(rawBowlerBalls(newBowler.overs) + 1);
       }
-    }
-    if (activePartnershipIdx === -1) {
-      // Defensive fallback for legacy matches started without partnerships[]
-      newPartnerships.push(
-        createPartnershipEntry({
-          wicketNumber: match.score.wickets + 1,
-          batter1: { id: match.striker.id, name: match.striker.name },
-          batter2: { id: match.nonStriker.id, name: match.nonStriker.name },
-          startTeamScore: match.score.runs,
-        }),
-      );
-      activePartnershipIdx = newPartnerships.length - 1;
-    }
+      if (isWicket && dismissal?.type !== 'run_out') {
+        newBowler.wickets += 1;
+      }
+      const totalBowlerLegalBalls = rawBowlerBalls(newBowler.overs);
+      newBowler.economyRate = calculateEconomyRate(newBowler.runsConceded, totalBowlerLegalBalls);
 
-    const activePartnership = { ...newPartnerships[activePartnershipIdx] };
-    const extrasForPartnership = totalRuns - runsForBatsman;
-    activePartnership.totalRuns += totalRuns;
-    activePartnership.extras += extrasForPartnership;
-    if (activePartnership.batter1Id === match.striker.id) {
-      activePartnership.batter1Runs += runsForBatsman;
-      activePartnership.batter1Balls += ballsFacedForBatsman;
-    } else if (activePartnership.batter2Id === match.striker.id) {
-      activePartnership.batter2Runs += runsForBatsman;
-      activePartnership.batter2Balls += ballsFacedForBatsman;
-    }
-    if (isLegal) {
-      activePartnership.totalBalls += 1;
-    }
-    if (isWicket) {
-      activePartnership.endTeamScore = newTeamRuns;
-      activePartnership.endReason = 'wicket';
-    } else if (inningsComplete) {
-      activePartnership.endTeamScore = newTeamRuns;
-      activePartnership.endReason = 'innings_end';
-    }
-    newPartnerships[activePartnershipIdx] = activePartnership;
+      // Strike Rotation
+      const rotate = shouldRotateStrike(runsBat, extras);
+      let nextStriker = rotate ? match.nonStriker : newStriker;
+      let nextNonStriker = rotate ? newStriker : match.nonStriker;
 
-    // Determine surviving/empty crease slots after wicket
-    let resultStriker: typeof nextStriker | null = nextStriker;
-    let resultNonStriker: typeof nextNonStriker | null = nextNonStriker;
+      // Handle end of over rotation directly from authoritative legal balls count
+      const isEndOfOver = isLegal && newLegalBallsCount % 6 === 0;
+      if (isEndOfOver) {
+        const temp = nextStriker;
+        nextStriker = nextNonStriker;
+        nextNonStriker = temp;
+      }
 
-    if (isWicket && dismissal) {
-      if (dismissal.type === 'run_out' && dismissal.runOutEnd) {
-        const survivor =
-          dismissal.batsmanOutId === newStriker.id ? match.nonStriker : newStriker;
-        // Place at physical end first, then swap ends if the over just completed
-        const atBattingEnd = dismissal.runOutEnd === 'batting' ? null : survivor;
-        const atBowlingEnd = dismissal.runOutEnd === 'batting' ? survivor : null;
-        resultStriker = isEndOfOver ? atBowlingEnd : atBattingEnd;
-        resultNonStriker = isEndOfOver ? atBattingEnd : atBowlingEnd;
+      // Recent Balls Display
+      const ballDisplay: RecentBallDisplay = {
+        ballId,
+        display: formatBallDisplay({ runsBat, extras, isWicket, totalRuns }),
+        isWicket,
+        isBoundary: runsBat === 4 || runsBat === 6,
+        isExtra: extras.type !== null,
+      };
+
+      const newRecentBalls = [...match.recentBalls, ballDisplay];
+
+      // Update Innings Data
+      const newBattingCard = [...innings.battingCard];
+      const updateBattingCard = (activeBatsman: typeof match.striker, isOut: boolean, howOut: string) => {
+        const idx = newBattingCard.findIndex((b) => b.playerId === activeBatsman.id);
+        if (idx >= 0) {
+          newBattingCard[idx] = {
+            ...newBattingCard[idx],
+            runs: activeBatsman.runs,
+            balls: activeBatsman.balls,
+            fours: activeBatsman.fours,
+            sixes: activeBatsman.sixes,
+            strikeRate: activeBatsman.strikeRate,
+            isOut,
+            howOut: isOut ? howOut : newBattingCard[idx].howOut,
+          };
+        }
+      };
+
+      let howOut = 'not out';
+      if (isWicket && dismissal) {
+        const bowlerName = match.currentBowler.name;
+        const fielderName = dismissal.fielderId; // stores the fielder's display name
+        switch (dismissal.type) {
+          case 'bowled':
+            howOut = `b ${bowlerName}`;
+            break;
+          case 'caught':
+            howOut = fielderName ? `c ${fielderName} b ${bowlerName}` : `c & b ${bowlerName}`;
+            break;
+          case 'stumped':
+            howOut = fielderName ? `st ${fielderName} b ${bowlerName}` : `st b ${bowlerName}`;
+            break;
+          case 'run_out':
+            howOut = fielderName ? `Run Out (${fielderName})` : 'Run Out';
+            break;
+          case 'hit_wicket':
+            howOut = `Hit Wicket b ${bowlerName}`;
+            break;
+        }
+      }
+
+      updateBattingCard(newStriker, isWicket && dismissal?.batsmanOutId === newStriker.id, howOut);
+      if (isWicket && dismissal?.batsmanOutId === match.nonStriker.id) {
+        // Non-striker is only out via run out; include fielder name if available
+        const runOutText = dismissal.fielderId ? `Run Out (${dismissal.fielderId})` : 'Run Out';
+        updateBattingCard(match.nonStriker, true, runOutText);
+      }
+
+      const newBowlingCard = [...innings.bowlingCard];
+      const bowlerIdx = newBowlingCard.findIndex((b) => b.playerId === newBowler.id);
+      if (bowlerIdx >= 0) {
+        newBowlingCard[bowlerIdx] = {
+          ...newBowlingCard[bowlerIdx],
+          overs: newBowler.overs,
+          runsConceded: newBowler.runsConceded,
+          wickets: newBowler.wickets,
+          economyRate: newBowler.economyRate,
+        };
       } else {
-        resultStriker = dismissal.batsmanOutId === nextStriker.id ? null : nextStriker;
-        resultNonStriker = dismissal.batsmanOutId === nextNonStriker.id ? null : nextNonStriker;
+        newBowlingCard.push({
+          playerId: newBowler.id,
+          playerName: newBowler.name,
+          overs: newBowler.overs,
+          maidens: 0,
+          runsConceded: newBowler.runsConceded,
+          wickets: newBowler.wickets,
+          economyRate: newBowler.economyRate,
+        });
       }
-    }
 
-    // Build updates
-    const matchUpdate: Partial<Match> = {
-      score: {
-        runs: newTeamRuns,
-        wickets: newWickets,
-        overs: newOvers,
-        legalBallsCount: newLegalBallsCount,
-        currentRunRate,
-        requiredRunRate,
-        target: match.score.target,
-      },
-      striker: resultStriker,
-      nonStriker: resultNonStriker,
-      currentBowler: newBowler,
-      recentBalls: isEndOfOver ? [] : newRecentBalls,
-      lastBallId: ballId,
-    };
+      const newExtrasBreakdown = { ...innings.extras };
+      if (extras.type === ExtraType.Wide) newExtrasBreakdown.wides += extras.runs || 1;
+      if (extras.type === ExtraType.NoBall) newExtrasBreakdown.noBalls += extras.runs || 1;
+      if (extras.type === ExtraType.Bye) newExtrasBreakdown.byes += extras.runs;
+      if (extras.type === ExtraType.LegBye) newExtrasBreakdown.legByes += extras.runs;
+      newExtrasBreakdown.total =
+        newExtrasBreakdown.wides +
+        newExtrasBreakdown.noBalls +
+        newExtrasBreakdown.byes +
+        newExtrasBreakdown.legByes;
 
-    const inningsUpdate: Partial<Innings> = {
-      totalRuns: newTeamRuns,
-      totalWickets: newWickets,
-      totalOvers: newOvers,
-      totalLegalBalls: newLegalBallsCount,
-      extras: newExtrasBreakdown,
-      battingCard: newBattingCard,
-      bowlingCard: newBowlingCard,
-      fallOfWickets: newFallOfWickets,
-      partnerships: newPartnerships,
-      status: inningsComplete ? InningsStatus.Completed : InningsStatus.InProgress,
-    };
+      const newFallOfWickets = [...innings.fallOfWickets];
+      if (isWicket && dismissal) {
+        const batsmanOutId = dismissal.batsmanOutId;
+        const batsmanOutName = batsmanOutId === newStriker.id ? newStriker.name : match.nonStriker.name;
+        newFallOfWickets.push({
+          wicketNumber: newWickets,
+          score: newTeamRuns,
+          overs: newOvers,
+          batsmanId: batsmanOutId,
+          batsmanName: batsmanOutName,
+        });
+      }
 
-    await recordBallWithUpdates({
-      matchId,
-      ball,
-      matchUpdate,
-      inningsUpdate,
+      const inningsComplete = isInningsComplete(
+        newWickets,
+        newLegalBallsCount,
+        match.settings.totalOvers,
+        match.settings.playersPerSide,
+      );
+
+      // Event-driven partnership update
+      const newPartnerships = (innings.partnerships || []).map((p) => ({ ...p }));
+      let activePartnershipIdx = -1;
+      for (let i = newPartnerships.length - 1; i >= 0; i--) {
+        if (newPartnerships[i].endReason === null) {
+          activePartnershipIdx = i;
+          break;
+        }
+      }
+      if (activePartnershipIdx === -1) {
+        // Defensive fallback for legacy matches started without partnerships[]
+        newPartnerships.push(
+          createPartnershipEntry({
+            wicketNumber: match.score.wickets + 1,
+            batter1: { id: match.striker.id, name: match.striker.name },
+            batter2: { id: match.nonStriker.id, name: match.nonStriker.name },
+            startTeamScore: match.score.runs,
+          }),
+        );
+        activePartnershipIdx = newPartnerships.length - 1;
+      }
+
+      const activePartnership = { ...newPartnerships[activePartnershipIdx] };
+      const extrasForPartnership = totalRuns - runsForBatsman;
+      activePartnership.totalRuns += totalRuns;
+      activePartnership.extras += extrasForPartnership;
+      if (activePartnership.batter1Id === match.striker.id) {
+        activePartnership.batter1Runs += runsForBatsman;
+        activePartnership.batter1Balls += ballsFacedForBatsman;
+      } else if (activePartnership.batter2Id === match.striker.id) {
+        activePartnership.batter2Runs += runsForBatsman;
+        activePartnership.batter2Balls += ballsFacedForBatsman;
+      }
+      if (isLegal) {
+        activePartnership.totalBalls += 1;
+      }
+      if (isWicket) {
+        activePartnership.endTeamScore = newTeamRuns;
+        activePartnership.endReason = 'wicket';
+      } else if (inningsComplete) {
+        activePartnership.endTeamScore = newTeamRuns;
+        activePartnership.endReason = 'innings_end';
+      }
+      newPartnerships[activePartnershipIdx] = activePartnership;
+
+      // Determine surviving/empty crease slots after wicket
+      let resultStriker: typeof nextStriker | null = nextStriker;
+      let resultNonStriker: typeof nextNonStriker | null = nextNonStriker;
+
+      if (isWicket && dismissal) {
+        if (dismissal.type === 'run_out' && dismissal.runOutEnd) {
+          const survivor =
+            dismissal.batsmanOutId === newStriker.id ? match.nonStriker : newStriker;
+          // Place at physical end first, then swap ends if the over just completed
+          const atBattingEnd = dismissal.runOutEnd === 'batting' ? null : survivor;
+          const atBowlingEnd = dismissal.runOutEnd === 'batting' ? survivor : null;
+          resultStriker = isEndOfOver ? atBowlingEnd : atBattingEnd;
+          resultNonStriker = isEndOfOver ? atBattingEnd : atBowlingEnd;
+        } else {
+          resultStriker = dismissal.batsmanOutId === nextStriker.id ? null : nextStriker;
+          resultNonStriker = dismissal.batsmanOutId === nextNonStriker.id ? null : nextNonStriker;
+        }
+      }
+
+      // Build updates
+      const matchUpdate: Partial<Match> = {
+        score: {
+          runs: newTeamRuns,
+          wickets: newWickets,
+          overs: newOvers,
+          legalBallsCount: newLegalBallsCount,
+          currentRunRate,
+          requiredRunRate,
+          target: match.score.target,
+        },
+        striker: resultStriker,
+        nonStriker: resultNonStriker,
+        currentBowler: newBowler,
+        recentBalls: isEndOfOver ? [] : newRecentBalls,
+        lastBallId: ballId,
+      };
+
+      const inningsUpdate: Partial<Innings> = {
+        totalRuns: newTeamRuns,
+        totalWickets: newWickets,
+        totalOvers: newOvers,
+        totalLegalBalls: newLegalBallsCount,
+        extras: newExtrasBreakdown,
+        battingCard: newBattingCard,
+        bowlingCard: newBowlingCard,
+        fallOfWickets: newFallOfWickets,
+        partnerships: newPartnerships,
+        status: inningsComplete ? InningsStatus.Completed : InningsStatus.InProgress,
+      };
+
+      await recordBallWithUpdates({
+        matchId,
+        ball,
+        matchUpdate,
+        inningsUpdate,
+      });
+
+      const nextMatch: Match = { ...match, ...matchUpdate };
+      const nextInnings: Innings = { ...innings, ...inningsUpdate };
+      commitWorkingContext(matchId, nextMatch, nextInnings);
+
+      set({
+        ballSequence: ballSequence + 1,
+        currentOverBalls: newLegalBallsCount % 6,
+        showWicketModal: false,
+        showExtrasModal: false,
+        undoDepth: 0, // reset so fresh 3-undo window starts from this ball
+        ...(inningsComplete
+          ? {}
+          : isWicket && isEndOfOver
+          ? { showNewBatsmanModal: true, pendingNewBowler: true }
+          : isWicket
+          ? { showNewBatsmanModal: true }
+          : isEndOfOver
+          ? { showNewBowlerModal: true }
+          : {}),
+      });
     });
-
-    set({
-      ballSequence: ballSequence + 1,
-      currentOverBalls: isEndOfOver ? 0 : (isLegal ? currentOverBalls + 1 : currentOverBalls),
-      showWicketModal: false,
-      showExtrasModal: false,
-      undoDepth: 0, // reset so fresh 3-undo window starts from this ball
-    });
-
-    if (inningsComplete) {
-      // No modals when innings is over
-      return;
-    }
-
-    if (isWicket && isEndOfOver) {
-      // Both conditions: show new batsman first, then new bowler
-      set({ showNewBatsmanModal: true, pendingNewBowler: true });
-    } else if (isWicket) {
-      set({ showNewBatsmanModal: true });
-    } else if (isEndOfOver) {
-      set({ showNewBowlerModal: true });
-    }
   },
 
-  undoLastBall: async (matchId: string, match: Match) => {
-    const { undoDepth } = get();
-    // Guard: no ball to undo, or undo limit reached
-    if (!match.lastBallId || undoDepth >= 3) return;
+  undoLastBall: async (matchId: string, fallbackMatch: Match) => {
+    return enqueueScoringTask(async () => {
+      const resolved = resolveWorkingContext(matchId, fallbackMatch, null);
+      const match = resolved.match;
+      const { undoDepth } = get();
 
-    const lastBall = await getLastBall(matchId, match.lastBallId);
-    if (!lastBall) return;
+      // Guard: no ball to undo, or undo limit reached
+      if (!match.lastBallId || undoDepth >= 3) return;
 
-    const { previousState } = lastBall;
+      const lastBall = await getLastBall(matchId, match.lastBallId);
+      if (!lastBall) return;
 
-    // Reconstruct match restore
-    const matchRestore: Partial<Match> = {
-      score: {
-        ...match.score,
-        runs: previousState.runs,
-        wickets: previousState.wickets,
-        overs: previousState.overs,
-        legalBallsCount: previousState.legalBallsCount,
-      },
-      striker: previousState.striker,
-      nonStriker: previousState.nonStriker,
-      currentBowler: previousState.bowler,
-      recentBalls: previousState.recentBalls,
-      // Chain link: point to the ball BEFORE the one we're undoing, not null
-      lastBallId: previousState.previousBallId ?? null,
-    };
+      const { previousState } = lastBall;
 
-    // Full innings restore — scoreboard is now correct after undo (Bug #10)
-    const inningsRestore: Partial<Innings> = {
-      totalRuns: previousState.runs,
-      totalWickets: previousState.wickets,
-      totalOvers: previousState.overs,
-      totalLegalBalls: previousState.legalBallsCount,
-      battingCard: previousState.battingCard,
-      bowlingCard: previousState.bowlingCard,
-      extras: previousState.extras,
-      fallOfWickets: previousState.fallOfWickets,
-      ...(previousState.partnerships ? { partnerships: previousState.partnerships } : {}),
-    };
+      // Reconstruct match restore
+      const matchRestore: Partial<Match> = {
+        score: {
+          ...match.score,
+          runs: previousState.runs,
+          wickets: previousState.wickets,
+          overs: previousState.overs,
+          legalBallsCount: previousState.legalBallsCount,
+        },
+        striker: previousState.striker,
+        nonStriker: previousState.nonStriker,
+        currentBowler: previousState.bowler,
+        recentBalls: previousState.recentBalls,
+        // Chain link: point to the ball BEFORE the one we're undoing, not null
+        lastBallId: previousState.previousBallId ?? null,
+      };
 
-    await undoBallWithUpdates(matchId, lastBall.id, lastBall.innings, matchRestore, inningsRestore);
+      // Full innings restore — scoreboard is now correct after undo (Bug #10)
+      const inningsRestore: Partial<Innings> = {
+        totalRuns: previousState.runs,
+        totalWickets: previousState.wickets,
+        totalOvers: previousState.overs,
+        totalLegalBalls: previousState.legalBallsCount,
+        battingCard: previousState.battingCard,
+        bowlingCard: previousState.bowlingCard,
+        extras: previousState.extras,
+        fallOfWickets: previousState.fallOfWickets,
+        ...(previousState.partnerships ? { partnerships: previousState.partnerships } : {}),
+      };
 
-    set((state) => ({
-      ballSequence: Math.max(1, state.ballSequence - 1),
-      currentOverBalls: lastBall.ballInOver > 0 ? (lastBall.isLegalDelivery ? lastBall.ballInOver - 1 : lastBall.ballInOver) : 0,
-      undoDepth: state.undoDepth + 1,
-    }));
+      await undoBallWithUpdates(matchId, lastBall.id, lastBall.innings, matchRestore, inningsRestore);
+
+      const nextMatch: Match = { ...match, ...matchRestore };
+      const nextInnings: Innings | null = resolved.innings
+        ? { ...resolved.innings, ...inningsRestore }
+        : null;
+      commitWorkingContext(matchId, nextMatch, nextInnings);
+
+      set((state) => ({
+        ballSequence: Math.max(1, lastBall.ballSequence || state.ballSequence - 1),
+        currentOverBalls: previousState.legalBallsCount % 6,
+        undoDepth: state.undoDepth + 1,
+        showNewBatsmanModal: false,
+        showNewBowlerModal: false,
+        pendingNewBowler: false,
+      }));
+    });
+  },
+
+  syncBallSequence: async (matchId: string, inningsNumber: 1 | 2, legalBallsCount?: number) => {
+    return enqueueScoringTask(async () => {
+      const balls = await getInningsBalls(matchId, inningsNumber);
+      const maxSeq = balls.reduce((max, b) => Math.max(max, b.ballSequence), 0);
+      set((state) => ({
+        ballSequence: Math.max(state.ballSequence, maxSeq + 1),
+        currentOverBalls: legalBallsCount !== undefined ? legalBallsCount % 6 : state.currentOverBalls,
+      }));
+    });
   },
 
   startNewOver: () => {
     set({ currentOverBalls: 0, showNewBowlerModal: true });
   },
 
-  retireHurt: async (matchId: string, match: Match, batsmanId: string, innings?: Innings) => {
-    const existingRetired = match.retiredBatsmen || [];
-    const retiredBatsmen = existingRetired.includes(batsmanId)
-      ? existingRetired
-      : [...existingRetired, batsmanId];
+  retireHurt: async (matchId: string, fallbackMatch: Match, batsmanId: string, fallbackInnings?: Innings) => {
+    return enqueueScoringTask(async () => {
+      const resolved = resolveWorkingContext(matchId, fallbackMatch, fallbackInnings ?? null);
+      const match = resolved.match;
+      const innings = resolved.innings;
 
-    const isStriker = match.striker?.id === batsmanId;
-    const activeBatter = isStriker ? match.striker : match.nonStriker;
-    const matchUpdate: Partial<Match> = {
-      retiredBatsmen,
-      striker: isStriker ? null : match.striker,
-      nonStriker: !isStriker ? null : match.nonStriker,
-    };
+      const existingRetired = match.retiredBatsmen || [];
+      const retiredBatsmen = existingRetired.includes(batsmanId)
+        ? existingRetired
+        : [...existingRetired, batsmanId];
 
-    await updateMatch(matchId, matchUpdate);
+      const isStriker = match.striker?.id === batsmanId;
+      const activeBatter = isStriker ? match.striker : match.nonStriker;
+      const matchUpdate: Partial<Match> = {
+        retiredBatsmen,
+        striker: isStriker ? null : match.striker,
+        nonStriker: !isStriker ? null : match.nonStriker,
+      };
 
-    if (innings) {
-      const updatedCard = innings.battingCard.map((entry) =>
-        entry.playerId === batsmanId
-          ? {
-              ...entry,
-              runs: activeBatter?.runs ?? entry.runs,
-              balls: activeBatter?.balls ?? entry.balls,
-              fours: activeBatter?.fours ?? entry.fours,
-              sixes: activeBatter?.sixes ?? entry.sixes,
-              strikeRate: activeBatter?.strikeRate ?? entry.strikeRate,
-              isOut: false,
-              howOut: 'retired hurt',
-            }
-          : entry,
-      );
-      const updatedPartnerships = (innings.partnerships || []).map((p) =>
-        p.endReason === null
-          ? { ...p, endTeamScore: match.score.runs, endReason: 'retired_hurt' as const }
-          : p,
-      );
-      await updateInnings(matchId, innings.inningsNumber, {
-        battingCard: updatedCard,
-        partnerships: updatedPartnerships,
-      });
-    }
+      await updateMatch(matchId, matchUpdate);
 
-    set({ showNewBatsmanModal: true });
+      let nextInnings: Innings | null = innings;
+      if (innings) {
+        const updatedCard = innings.battingCard.map((entry) =>
+          entry.playerId === batsmanId
+            ? {
+                ...entry,
+                runs: activeBatter?.runs ?? entry.runs,
+                balls: activeBatter?.balls ?? entry.balls,
+                fours: activeBatter?.fours ?? entry.fours,
+                sixes: activeBatter?.sixes ?? entry.sixes,
+                strikeRate: activeBatter?.strikeRate ?? entry.strikeRate,
+                isOut: false,
+                howOut: 'retired hurt',
+              }
+            : entry,
+        );
+        const updatedPartnerships = (innings.partnerships || []).map((p) =>
+          p.endReason === null
+            ? { ...p, endTeamScore: match.score.runs, endReason: 'retired_hurt' as const }
+            : p,
+        );
+        const inningsPatch = {
+          battingCard: updatedCard,
+          partnerships: updatedPartnerships,
+        };
+        await updateInnings(matchId, innings.inningsNumber, inningsPatch);
+        nextInnings = { ...innings, ...inningsPatch };
+      }
+
+      const nextMatch: Match = { ...match, ...matchUpdate };
+      commitWorkingContext(matchId, nextMatch, nextInnings);
+
+      set({ showNewBatsmanModal: true });
+    });
   },
 
-  bringInBatsman: async ({ matchId, match, innings, player }) => {
-    const isStrikerMissing = !match.striker;
-    const existingCard = innings.battingCard.find((b) => b.playerId === player.id);
-    const isReturning = Boolean(existingCard && !existingCard.isOut);
+  bringInBatsman: async ({ matchId, match: fallbackMatch, innings: fallbackInnings, player }) => {
+    return enqueueScoringTask(async () => {
+      const resolved = resolveWorkingContext(matchId, fallbackMatch, fallbackInnings);
+      const match = resolved.match;
+      const innings = resolved.innings ?? fallbackInnings;
 
-    const activeBatsman =
-      isReturning && existingCard
-        ? {
-            id: existingCard.playerId,
-            name: existingCard.playerName,
-            runs: existingCard.runs,
-            balls: existingCard.balls,
-            fours: existingCard.fours,
-            sixes: existingCard.sixes,
-            strikeRate: existingCard.strikeRate,
-          }
-        : {
-            id: player.id,
-            name: player.name,
+      const isStrikerMissing = !match.striker;
+      const existingCard = innings.battingCard.find((b) => b.playerId === player.id);
+      const isReturning = Boolean(existingCard && !existingCard.isOut);
+
+      const activeBatsman =
+        isReturning && existingCard
+          ? {
+              id: existingCard.playerId,
+              name: existingCard.playerName,
+              runs: existingCard.runs,
+              balls: existingCard.balls,
+              fours: existingCard.fours,
+              sixes: existingCard.sixes,
+              strikeRate: existingCard.strikeRate,
+            }
+          : {
+              id: player.id,
+              name: player.name,
+              runs: 0,
+              balls: 0,
+              fours: 0,
+              sixes: 0,
+              strikeRate: 0,
+            };
+
+      const nextStriker = isStrikerMissing ? activeBatsman : match.striker;
+      const nextNonStriker = !isStrikerMissing && !match.nonStriker ? activeBatsman : match.nonStriker;
+
+      const updatedRetired = (match.retiredBatsmen || []).filter((id) => id !== player.id);
+      const battingTeamKey = innings.battingTeam as 'team1' | 'team2';
+      const currentTeamIds = match[battingTeamKey].playerIds;
+      const updatedTeamIds = currentTeamIds.includes(player.id)
+        ? currentTeamIds
+        : [...currentTeamIds, player.id];
+
+      const matchUpdate: Partial<Match> = {
+        striker: nextStriker,
+        nonStriker: nextNonStriker,
+        retiredBatsmen: updatedRetired,
+        [battingTeamKey]: {
+          ...match[battingTeamKey],
+          playerIds: updatedTeamIds,
+        },
+      };
+
+      await updateMatch(matchId, matchUpdate);
+
+      const inningsPatch: Partial<Innings> = {};
+      if (existingCard && !existingCard.isOut) {
+        if (existingCard.howOut !== 'not out') {
+          inningsPatch.battingCard = innings.battingCard.map((b) =>
+            b.playerId === player.id ? { ...b, howOut: 'not out' } : b,
+          );
+        }
+      } else if (!existingCard) {
+        inningsPatch.battingCard = [
+          ...innings.battingCard,
+          {
+            playerId: player.id,
+            playerName: player.name,
             runs: 0,
             balls: 0,
             fours: 0,
             sixes: 0,
             strikeRate: 0,
-          };
-
-    const nextStriker = isStrikerMissing ? activeBatsman : match.striker;
-    const nextNonStriker = !isStrikerMissing && !match.nonStriker ? activeBatsman : match.nonStriker;
-
-    const updatedRetired = (match.retiredBatsmen || []).filter((id) => id !== player.id);
-    const battingTeamKey = innings.battingTeam as 'team1' | 'team2';
-    const currentTeamIds = match[battingTeamKey].playerIds;
-    const updatedTeamIds = currentTeamIds.includes(player.id)
-      ? currentTeamIds
-      : [...currentTeamIds, player.id];
-
-    await updateMatch(matchId, {
-      striker: nextStriker,
-      nonStriker: nextNonStriker,
-      retiredBatsmen: updatedRetired,
-      [battingTeamKey]: {
-        ...match[battingTeamKey],
-        playerIds: updatedTeamIds,
-      },
-    });
-
-    const inningsPatch: Partial<Innings> = {};
-    if (existingCard && !existingCard.isOut) {
-      if (existingCard.howOut !== 'not out') {
-        inningsPatch.battingCard = innings.battingCard.map((b) =>
-          b.playerId === player.id ? { ...b, howOut: 'not out' } : b,
-        );
+            isOut: false,
+            howOut: 'not out',
+            battingPosition: innings.battingCard.length + 1,
+          },
+        ];
       }
-    } else if (!existingCard) {
-      inningsPatch.battingCard = [
-        ...innings.battingCard,
-        {
-          playerId: player.id,
-          playerName: player.name,
-          runs: 0,
-          balls: 0,
-          fours: 0,
-          sixes: 0,
-          strikeRate: 0,
-          isOut: false,
-          howOut: 'not out',
-          battingPosition: innings.battingCard.length + 1,
-        },
-      ];
-    }
 
-    // Start a brand-new partnership entry once both batters are at the crease
-    if (nextStriker && nextNonStriker) {
-      const updatedPartnerships = (innings.partnerships || []).map((p) =>
-        p.endReason === null ? { ...p, endTeamScore: match.score.runs, endReason: 'wicket' as const } : { ...p },
-      );
-      updatedPartnerships.push(
-        createPartnershipEntry({
-          wicketNumber: match.score.wickets + 1,
-          batter1: { id: nextStriker.id, name: nextStriker.name },
-          batter2: { id: nextNonStriker.id, name: nextNonStriker.name },
-          startTeamScore: match.score.runs,
-        }),
-      );
-      inningsPatch.partnerships = updatedPartnerships;
-    }
+      // Start a brand-new partnership entry once both batters are at the crease
+      if (nextStriker && nextNonStriker) {
+        const updatedPartnerships = (innings.partnerships || []).map((p) =>
+          p.endReason === null ? { ...p, endTeamScore: match.score.runs, endReason: 'wicket' as const } : { ...p },
+        );
+        updatedPartnerships.push(
+          createPartnershipEntry({
+            wicketNumber: match.score.wickets + 1,
+            batter1: { id: nextStriker.id, name: nextStriker.name },
+            batter2: { id: nextNonStriker.id, name: nextNonStriker.name },
+            startTeamScore: match.score.runs,
+          }),
+        );
+        inningsPatch.partnerships = updatedPartnerships;
+      }
 
-    if (Object.keys(inningsPatch).length > 0) {
-      await updateInnings(matchId, innings.inningsNumber, inningsPatch);
-    }
+      if (Object.keys(inningsPatch).length > 0) {
+        await updateInnings(matchId, innings.inningsNumber, inningsPatch);
+      }
+
+      const nextMatch: Match = { ...match, ...matchUpdate };
+      const nextInnings: Innings = { ...innings, ...inningsPatch };
+      commitWorkingContext(matchId, nextMatch, nextInnings);
+      set({ showNewBatsmanModal: false });
+    });
   },
 
-  swapBatsmen: async (matchId: string, match: Match) => {
-    if (!match.striker || !match.nonStriker) return;
-    await updateMatch(matchId, {
-      striker: match.nonStriker,
-      nonStriker: match.striker,
+  selectNewBowler: async ({ matchId, match: fallbackMatch, innings: fallbackInnings, player }) => {
+    return enqueueScoringTask(async () => {
+      const resolved = resolveWorkingContext(matchId, fallbackMatch, fallbackInnings);
+      const match = resolved.match;
+      const innings = resolved.innings ?? fallbackInnings;
+
+      if (match.currentBowler?.id === player.id) {
+        throw new Error('This bowler just bowled the last over. Choose a different bowler.');
+      }
+
+      const newBowler: ActiveBowlerInfo = {
+        id: player.id,
+        name: player.name,
+        overs: 0,
+        maidens: 0,
+        runsConceded: 0,
+        wickets: 0,
+        economyRate: 0,
+      };
+
+      const prevCard = innings.bowlingCard.find((b) => b.playerId === player.id);
+      let inningsPatch: Partial<Innings> | null = null;
+      if (prevCard) {
+        newBowler.overs = prevCard.overs;
+        newBowler.maidens = prevCard.maidens;
+        newBowler.runsConceded = prevCard.runsConceded;
+        newBowler.wickets = prevCard.wickets;
+        newBowler.economyRate = prevCard.economyRate;
+      } else {
+        inningsPatch = {
+          bowlingCard: [
+            ...innings.bowlingCard,
+            {
+              playerId: player.id,
+              playerName: player.name,
+              overs: 0,
+              maidens: 0,
+              runsConceded: 0,
+              wickets: 0,
+              economyRate: 0,
+            },
+          ],
+        };
+        await updateInnings(matchId, innings.inningsNumber, inningsPatch);
+      }
+
+      const bowlingTeamKey = innings.bowlingTeam as 'team1' | 'team2';
+      const currentTeamIds = match[bowlingTeamKey].playerIds;
+      const updatedTeamIds = currentTeamIds.includes(player.id)
+        ? currentTeamIds
+        : [...currentTeamIds, player.id];
+
+      const matchUpdate: Partial<Match> = {
+        currentBowler: newBowler,
+        ...(updatedTeamIds !== currentTeamIds
+          ? { [bowlingTeamKey]: { ...match[bowlingTeamKey], playerIds: updatedTeamIds } }
+          : {}),
+      };
+      await updateMatch(matchId, matchUpdate);
+
+      const nextMatch: Match = { ...match, ...matchUpdate };
+      const nextInnings: Innings = inningsPatch ? { ...innings, ...inningsPatch } : innings;
+      commitWorkingContext(matchId, nextMatch, nextInnings);
+
+      set({ showNewBowlerModal: false });
+    });
+  },
+
+  swapBatsmen: async (matchId: string, fallbackMatch: Match) => {
+    return enqueueScoringTask(async () => {
+      const resolved = resolveWorkingContext(matchId, fallbackMatch, null);
+      const match = resolved.match;
+      if (!match.striker || !match.nonStriker) return;
+
+      const matchUpdate: Partial<Match> = {
+        striker: match.nonStriker,
+        nonStriker: match.striker,
+      };
+      await updateMatch(matchId, matchUpdate);
+
+      const nextMatch: Match = { ...match, ...matchUpdate };
+      commitWorkingContext(matchId, nextMatch, resolved.innings);
     });
   },
 
@@ -650,14 +875,18 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
   toggleNewBatsmanModal: () => set((s) => ({ showNewBatsmanModal: !s.showNewBatsmanModal })),
   toggleNewBowlerModal: () => set((s) => ({ showNewBowlerModal: !s.showNewBowlerModal })),
   clearPendingNewBowler: () => set({ pendingNewBowler: false }),
-  reset: () => set({
-    isScoring: false,
-    ballSequence: 1,
-    currentOverBalls: 0,
-    showWicketModal: false,
-    showNewBatsmanModal: false,
-    showNewBowlerModal: false,
-    showExtrasModal: false,
-    pendingNewBowler: false,
-  }),
+  reset: () => {
+    workingContext = null;
+    set({
+      isScoring: false,
+      ballSequence: 1,
+      currentOverBalls: 0,
+      showWicketModal: false,
+      showNewBatsmanModal: false,
+      showNewBowlerModal: false,
+      showExtrasModal: false,
+      pendingNewBowler: false,
+      undoDepth: 0,
+    });
+  },
 }));

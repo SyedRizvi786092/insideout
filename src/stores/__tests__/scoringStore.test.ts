@@ -13,6 +13,7 @@ vi.mock('@/lib/firestore-service', () => ({
   recordBallWithUpdates: vi.fn().mockResolvedValue(undefined),
   undoBallWithUpdates: vi.fn().mockResolvedValue(undefined),
   getLastBall: vi.fn().mockResolvedValue(null),
+  getInningsBalls: vi.fn().mockResolvedValue([]),
   updateMatch: vi.fn().mockResolvedValue(undefined),
   updateInnings: vi.fn().mockResolvedValue(undefined),
 }));
@@ -329,6 +330,9 @@ describe('Scoring Store', () => {
 
       const sixthBallPayload = (recordBallWithUpdates as any).mock.calls[0][0];
       expect(sixthBallPayload.ball.overNumber).toBe(0);
+
+      // Bowler confirmed before next over begins
+      useScoringStore.setState({ showNewBowlerModal: false });
 
       await useScoringStore.getState().recordBall({
         matchId: 'match_123',
@@ -1030,15 +1034,15 @@ describe('Scoring Store', () => {
             batter1Runs: 10,
             batter2Runs: 7,
             extras: 1,
-            batter1Balls: 6,
+            batter1Balls: 5,
             batter2Balls: 5,
-            totalBalls: 11,
+            totalBalls: 10,
           },
         ],
       };
       const matchAt18: Match = {
         ...mockMatch,
-        score: { ...mockMatch.score, runs: 18, legalBallsCount: 11, overs: 1.5 },
+        score: { ...mockMatch.score, runs: 18, legalBallsCount: 10, overs: 1.4 },
       };
 
       await useScoringStore.getState().recordBall({
@@ -1059,7 +1063,7 @@ describe('Scoring Store', () => {
       const wicketPayload = (recordBallWithUpdates as any).mock.calls[0][0];
       expect(wicketPayload.inningsUpdate.partnerships[0].endReason).toBe('wicket');
       expect(wicketPayload.inningsUpdate.partnerships[0].endTeamScore).toBe(18);
-      expect(wicketPayload.inningsUpdate.partnerships[0].totalBalls).toBe(12);
+      expect(wicketPayload.inningsUpdate.partnerships[0].totalBalls).toBe(11);
 
       // Bring in p4
       const afterWicketMatch: Match = { ...matchAt18, ...wicketPayload.matchUpdate };
@@ -1259,6 +1263,242 @@ describe('Scoring Store', () => {
         expect.objectContaining({
           partnerships: [expect.objectContaining({ totalRuns: 10, endReason: null, endTeamScore: null })],
         }),
+      );
+    });
+  });
+
+  describe('rapid consecutive taps & race condition fix (Phase 5 Batch 3)', () => {
+    it('processes 6 rapid concurrent taps sequentially without losing balls or corrupting over progression', async () => {
+      const { recordBallWithUpdates } = await import('@/lib/firestore-service');
+      (recordBallWithUpdates as any).mockImplementation(
+        () => new Promise((resolve) => setTimeout(resolve, 10)),
+      );
+
+      const store = useScoringStore.getState();
+      const runsBurst = [1, 4, 0, 6, 2, 1]; // 14 runs, 6 legal balls
+
+      // Fire all 6 taps in the exact same tick with the SAME stale mockMatch/mockInnings
+      await Promise.all(
+        runsBurst.map((runsBat) =>
+          store.recordBall({
+            matchId: 'match_123',
+            match: mockMatch,
+            innings: mockInnings,
+            runsBat,
+            extras: { type: null, runs: 0 },
+            isWicket: false,
+            dismissal: null,
+          }),
+        ),
+      );
+
+      expect(recordBallWithUpdates).toHaveBeenCalledTimes(6);
+
+      const payloads = (recordBallWithUpdates as any).mock.calls.map((c: any) => c[0]);
+      expect(payloads.map((p: any) => p.ball.id)).toEqual([
+        'inn1_b001',
+        'inn1_b002',
+        'inn1_b003',
+        'inn1_b004',
+        'inn1_b005',
+        'inn1_b006',
+      ]);
+      expect(payloads.map((p: any) => p.ball.ballInOver)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(payloads.every((p: any) => p.ball.overNumber === 0)).toBe(true);
+
+      // Verify chain links and final score after 6th ball
+      expect(payloads[1].ball.previousState.previousBallId).toBe('inn1_b001');
+      expect(payloads[5].ball.previousState.previousBallId).toBe('inn1_b005');
+      expect(payloads[5].matchUpdate.score.runs).toBe(14);
+      expect(payloads[5].matchUpdate.score.legalBallsCount).toBe(6);
+      expect(payloads[5].matchUpdate.score.overs).toBe(1.0);
+      expect(payloads[5].matchUpdate.currentBowler.overs).toBe(1.0);
+      expect(useScoringStore.getState().showNewBowlerModal).toBe(true);
+      expect(useScoringStore.getState().currentOverBalls).toBe(0);
+    });
+
+    it('blocks a 7th rapid tap in the same burst once the 6-ball over completes', async () => {
+      const { recordBallWithUpdates } = await import('@/lib/firestore-service');
+      (recordBallWithUpdates as any).mockImplementation(
+        () => new Promise((resolve) => setTimeout(resolve, 5)),
+      );
+
+      const store = useScoringStore.getState();
+      const sevenTaps = [0, 1, 0, 2, 0, 1, 6];
+
+      await Promise.all(
+        sevenTaps.map((runsBat) =>
+          store.recordBall({
+            matchId: 'match_123',
+            match: mockMatch,
+            innings: mockInnings,
+            runsBat,
+            extras: { type: null, runs: 0 },
+            isWicket: false,
+            dismissal: null,
+          }),
+        ),
+      );
+
+      expect(recordBallWithUpdates).toHaveBeenCalledTimes(6);
+      const lastPayload = (recordBallWithUpdates as any).mock.calls[5][0];
+      expect(lastPayload.matchUpdate.score.runs).toBe(4);
+      expect(lastPayload.matchUpdate.score.legalBallsCount).toBe(6);
+      expect(useScoringStore.getState().showNewBowlerModal).toBe(true);
+    });
+
+    it('handles mixed rapid taps (wide, no-ball+4, runs, wicket) and halts trailing tap after wicket', async () => {
+      const { recordBallWithUpdates } = await import('@/lib/firestore-service');
+      (recordBallWithUpdates as any).mockImplementation(
+        () => new Promise((resolve) => setTimeout(resolve, 5)),
+      );
+
+      const store = useScoringStore.getState();
+      await Promise.all([
+        // 1. Wide (1 run, 0 legal balls)
+        store.recordBall({
+          matchId: 'match_123',
+          match: mockMatch,
+          innings: mockInnings,
+          runsBat: 0,
+          extras: { type: ExtraType.Wide, runs: 1 },
+          isWicket: false,
+          dismissal: null,
+        }),
+        // 2. NoBall + 4 (5 runs, 0 legal balls)
+        store.recordBall({
+          matchId: 'match_123',
+          match: mockMatch,
+          innings: mockInnings,
+          runsBat: 4,
+          extras: { type: ExtraType.NoBall, runs: 1 },
+          isWicket: false,
+          dismissal: null,
+        }),
+        // 3. 1 run (1 legal ball, rotates strike to p2)
+        store.recordBall({
+          matchId: 'match_123',
+          match: mockMatch,
+          innings: mockInnings,
+          runsBat: 1,
+          extras: { type: null, runs: 0 },
+          isWicket: false,
+          dismissal: null,
+        }),
+        // 4. Wicket of p2? Bowled p2 (since strike rotated to p2!)
+        store.recordBall({
+          matchId: 'match_123',
+          match: mockMatch,
+          innings: mockInnings,
+          runsBat: 0,
+          extras: { type: null, runs: 0 },
+          isWicket: true,
+          dismissal: {
+            type: WicketType.Bowled,
+            batsmanOutId: 'p2',
+            fielderId: null,
+            newBatsmanId: null,
+          },
+        }),
+        // 5. Trailing tap in same burst after wicket — must be ignored
+        store.recordBall({
+          matchId: 'match_123',
+          match: mockMatch,
+          innings: mockInnings,
+          runsBat: 6,
+          extras: { type: null, runs: 0 },
+          isWicket: false,
+          dismissal: null,
+        }),
+      ]);
+
+      expect(recordBallWithUpdates).toHaveBeenCalledTimes(4);
+      const lastPayload = (recordBallWithUpdates as any).mock.calls[3][0];
+      expect(lastPayload.matchUpdate.score.runs).toBe(7); // 1 + 5 + 1 + 0
+      expect(lastPayload.matchUpdate.score.legalBallsCount).toBe(2);
+      expect(lastPayload.matchUpdate.score.wickets).toBe(1);
+      expect(useScoringStore.getState().showNewBatsmanModal).toBe(true);
+    });
+
+    it('completes over at 6th legal ball after resume via syncBallSequence even when currentOverBalls started at 0', async () => {
+      const { getInningsBalls, recordBallWithUpdates } = await import('@/lib/firestore-service');
+      (getInningsBalls as any).mockResolvedValueOnce([
+        { ballSequence: 1 },
+        { ballSequence: 2 },
+        { ballSequence: 3 },
+        { ballSequence: 4 },
+      ]);
+
+      await useScoringStore.getState().syncBallSequence('match_123', 1, 4);
+      expect(useScoringStore.getState().ballSequence).toBe(5);
+      expect(useScoringStore.getState().currentOverBalls).toBe(4);
+
+      const resumedMatch: Match = {
+        ...mockMatch,
+        score: { ...mockMatch.score, legalBallsCount: 4, overs: 0.4 },
+      };
+
+      // Bowl 2 rapid legal balls -> completes 6-ball over cleanly with inn1_b005 & inn1_b006
+      await Promise.all([
+        useScoringStore.getState().recordBall({
+          matchId: 'match_123',
+          match: resumedMatch,
+          innings: mockInnings,
+          runsBat: 1,
+          extras: { type: null, runs: 0 },
+          isWicket: false,
+          dismissal: null,
+        }),
+        useScoringStore.getState().recordBall({
+          matchId: 'match_123',
+          match: resumedMatch,
+          innings: mockInnings,
+          runsBat: 2,
+          extras: { type: null, runs: 0 },
+          isWicket: false,
+          dismissal: null,
+        }),
+      ]);
+
+      const payloads = (recordBallWithUpdates as any).mock.calls.map((c: any) => c[0]);
+      expect(payloads.map((p: any) => p.ball.id)).toEqual(['inn1_b005', 'inn1_b006']);
+      expect(payloads[1].matchUpdate.score.legalBallsCount).toBe(6);
+      expect(useScoringStore.getState().showNewBowlerModal).toBe(true);
+    });
+
+    it('serializes recordBall followed immediately by undoLastBall in the same burst', async () => {
+      const { recordBallWithUpdates, getLastBall, undoBallWithUpdates } = await import('@/lib/firestore-service');
+      let savedBall: any = null;
+      (recordBallWithUpdates as any).mockImplementation(async (payload: any) => {
+        savedBall = payload.ball;
+      });
+      (getLastBall as any).mockImplementation(async (_mId: string, ballId: string) =>
+        savedBall?.id === ballId ? savedBall : null,
+      );
+
+      await Promise.all([
+        useScoringStore.getState().recordBall({
+          matchId: 'match_123',
+          match: mockMatch,
+          innings: mockInnings,
+          runsBat: 4,
+          extras: { type: null, runs: 0 },
+          isWicket: false,
+          dismissal: null,
+        }),
+        useScoringStore.getState().undoLastBall('match_123', mockMatch),
+      ]);
+
+      expect(recordBallWithUpdates).toHaveBeenCalledTimes(1);
+      expect(undoBallWithUpdates).toHaveBeenCalledTimes(1);
+      expect(undoBallWithUpdates).toHaveBeenCalledWith(
+        'match_123',
+        'inn1_b001',
+        1,
+        expect.objectContaining({
+          score: expect.objectContaining({ runs: 0, legalBallsCount: 0 }),
+        }),
+        expect.any(Object),
       );
     });
   });

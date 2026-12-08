@@ -10,8 +10,10 @@ interface MatchState {
   error: string | null;
   unsubscribeMatch: Unsubscribe | null;
   unsubscribeInnings: Unsubscribe | null;
-  
+  subscribedInningsNumber: 1 | 2 | null;
+
   subscribeToMatch: (matchId: string) => void;
+  applyOptimisticUpdate: (match: Match, innings?: Innings | null) => void;
   unsubscribeAll: () => void;
   clear: () => void;
 }
@@ -23,11 +25,12 @@ export const useMatchStore = create<MatchState>((set, get) => ({
   error: null,
   unsubscribeMatch: null,
   unsubscribeInnings: null,
+  subscribedInningsNumber: null,
 
   subscribeToMatch: (matchId: string) => {
     get().unsubscribeAll();
 
-    set({ loading: true, error: null });
+    set({ loading: true, error: null, subscribedInningsNumber: null });
 
     const unsubMatch = onMatchSnapshot(matchId, (match) => {
       if (!match) {
@@ -37,27 +40,44 @@ export const useMatchStore = create<MatchState>((set, get) => ({
 
       set({ match, loading: false });
 
-      // Subscribe to innings
-      const currentUnsubInnings = get().unsubscribeInnings;
-      if (currentUnsubInnings) {
-        currentUnsubInnings();
+      // Only (re)subscribe to innings when the active innings number actually changes.
+      // Tearing down onInningsSnapshot on every ball caused currentInnings to lag behind match.
+      if (get().subscribedInningsNumber !== match.currentInnings) {
+        const currentUnsubInnings = get().unsubscribeInnings;
+        if (currentUnsubInnings) {
+          currentUnsubInnings();
+        }
+
+        const unsubInnings = onInningsSnapshot(matchId, match.currentInnings, (innings) => {
+          set({ currentInnings: innings });
+        });
+
+        set({
+          unsubscribeInnings: unsubInnings,
+          subscribedInningsNumber: match.currentInnings,
+        });
       }
-
-      const unsubInnings = onInningsSnapshot(matchId, match.currentInnings, (innings) => {
-        set({ currentInnings: innings });
-      });
-
-      set({ unsubscribeInnings: unsubInnings });
     });
 
     set({ unsubscribeMatch: unsubMatch });
+  },
+
+  applyOptimisticUpdate: (match, innings) => {
+    set((state) => ({
+      match,
+      currentInnings: innings !== undefined ? innings : state.currentInnings,
+    }));
   },
 
   unsubscribeAll: () => {
     const { unsubscribeMatch, unsubscribeInnings } = get();
     if (unsubscribeMatch) unsubscribeMatch();
     if (unsubscribeInnings) unsubscribeInnings();
-    set({ unsubscribeMatch: null, unsubscribeInnings: null });
+    set({
+      unsubscribeMatch: null,
+      unsubscribeInnings: null,
+      subscribedInningsNumber: null,
+    });
   },
 
   clear: () => {
@@ -68,5 +88,5 @@ export const useMatchStore = create<MatchState>((set, get) => ({
       loading: false,
       error: null,
     });
-  }
+  },
 }));

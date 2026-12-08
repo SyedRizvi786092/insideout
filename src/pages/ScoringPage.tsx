@@ -379,22 +379,23 @@ export default function ScoringPage() {
 
   const { match, currentInnings, loading, error, subscribeToMatch, clear } = useMatchStore();
   const {
-    currentOverBalls,
     pendingNewBowler,
     undoDepth,
     recordBall,
     undoLastBall,
+    syncBallSequence,
     retireHurt,
     bringInBatsman,
+    selectNewBowler,
     swapBatsmen,
     showWicketModal,
     showNewBatsmanModal,
     showNewBowlerModal,
     toggleWicketModal,
     closeWicketModal,
-    toggleNewBatsmanModal,
     toggleNewBowlerModal,
     clearPendingNewBowler,
+    reset: resetScoring,
   } = useScoringStore();
   const { isScorer } = useAuthStore();
 
@@ -416,6 +417,7 @@ export default function ScoringPage() {
   const [scoringError, setScoringError] = useState('');
   const [isSubmittingWicket, setIsSubmittingWicket] = useState(false);
   const [isSubmittingBatsman, setIsSubmittingBatsman] = useState(false);
+  const [isSubmittingBowler, setIsSubmittingBowler] = useState(false);
   const [newPlayerName, setNewPlayerName] = useState('');
   const [selectedRetiredId, setSelectedRetiredId] = useState<string | null>(null);
   const [newBowlerName, setNewBowlerName] = useState('');
@@ -429,8 +431,19 @@ export default function ScoringPage() {
   // ── Subscribe ────────────────────────────────────────────────────────────
   useEffect(() => {
     if (matchId) subscribeToMatch(matchId);
-    return () => clear();
-  }, [matchId, subscribeToMatch, clear]);
+    return () => {
+      clear();
+      resetScoring();
+    };
+  }, [matchId, subscribeToMatch, clear, resetScoring]);
+
+  const currentInningsNum = match?.currentInnings;
+  useEffect(() => {
+    if (matchId && currentInningsNum) {
+      const legalBalls = useMatchStore.getState().match?.score.legalBallsCount;
+      syncBallSequence(matchId, currentInningsNum, legalBalls);
+    }
+  }, [matchId, currentInningsNum, syncBallSequence]);
 
   useEffect(() => {
     getAllPlayers().then(setDbPlayers).catch(() => {});
@@ -549,16 +562,19 @@ export default function ScoringPage() {
   };
 
   const submitExtra = async (runs: number) => {
-    if (!extraType || !isReady) return;
+    const activeExtra = extraType;
+    if (!activeExtra || !isReady) return;
+    setShowExtrasModal(false);
+    setExtraType(null);
     try {
       await recordBall({
         matchId: match.id,
         match,
         innings: currentInnings,
-        runsBat: extraType === ExtraType.NoBall ? runs : 0,
+        runsBat: activeExtra === ExtraType.NoBall ? runs : 0,
         extras: {
-          type: extraType,
-          runs: extraType === ExtraType.NoBall ? 1 : runs,
+          type: activeExtra,
+          runs: activeExtra === ExtraType.NoBall ? 1 : runs,
         },
         isWicket: false,
         dismissal: null,
@@ -566,8 +582,6 @@ export default function ScoringPage() {
     } catch (err: any) {
       setScoringError(err.message || 'Failed to record extra');
     }
-    setShowExtrasModal(false);
-    setExtraType(null);
   };
 
   const submitWicket = async () => {
@@ -636,7 +650,6 @@ export default function ScoringPage() {
 
       setNewPlayerName('');
       setSelectedRetiredId(null);
-      toggleNewBatsmanModal();
 
       // Bug #10 fix: if over ended on the same ball as wicket, open bowler modal now
       if (pendingNewBowler) {
@@ -651,53 +664,26 @@ export default function ScoringPage() {
   };
 
   const confirmNewBowler = async () => {
-    if (!newBowlerName.trim()) return;
+    const trimmed = newBowlerName.trim();
+    if (!trimmed || isSubmittingBowler) return;
+    setIsSubmittingBowler(true);
     try {
-      const player = await resolvePlayer(newBowlerName, dbPlayers, handlePlayerCreated);
-      if (match.currentBowler?.id === player.id) {
-        alert('This bowler just bowled the last over. Choose a different bowler.');
-        return;
-      }
-      const newBowler: ActiveBowlerInfo = {
-        id: player.id, name: player.name,
-        overs: 0, maidens: 0, runsConceded: 0, wickets: 0, economyRate: 0,
-      };
-      // Restore from bowling card if bowled before
-      const prevCard = currentInnings.bowlingCard.find((b: any) => b.playerId === player.id);
-      if (prevCard) {
-        newBowler.overs = prevCard.overs;
-        newBowler.maidens = prevCard.maidens;
-        newBowler.runsConceded = prevCard.runsConceded;
-        newBowler.wickets = prevCard.wickets;
-        newBowler.economyRate = prevCard.economyRate;
-      } else {
-        // Add to bowling card
-        await updateInnings(match.id, currentInnings.inningsNumber, {
-          bowlingCard: [
-            ...currentInnings.bowlingCard,
-            {
-              playerId: player.id,
-              playerName: player.name,
-              overs: 0, maidens: 0, runsConceded: 0, wickets: 0, economyRate: 0,
-            },
-          ],
-        });
-      }
-      // Add to team playerIds
-      const bowlingTeamKey = currentInnings.bowlingTeam as 'team1' | 'team2';
-      if (!match[bowlingTeamKey].playerIds.includes(player.id)) {
-        await updateMatch(match.id, {
-          [bowlingTeamKey]: {
-            ...match[bowlingTeamKey],
-            playerIds: [...match[bowlingTeamKey].playerIds, player.id],
-          },
-        });
-      }
-      await updateMatch(match.id, { currentBowler: newBowler });
+      const player = await resolvePlayer(trimmed, dbPlayers, handlePlayerCreated);
+      await selectNewBowler({
+        matchId: match.id,
+        match,
+        innings: currentInnings,
+        player,
+      });
       setNewBowlerName('');
-      toggleNewBowlerModal();
-    } catch (err) {
-      console.error('Failed to add bowler:', err);
+    } catch (err: any) {
+      if (err?.message?.includes('last over')) {
+        alert(err.message);
+      } else {
+        console.error('Failed to add bowler:', err);
+      }
+    } finally {
+      setIsSubmittingBowler(false);
     }
   };
 
@@ -1341,10 +1327,10 @@ export default function ScoringPage() {
             </div>
             <button
               onClick={confirmNewBowler}
-              disabled={!newBowlerName.trim()}
+              disabled={!newBowlerName.trim() || isSubmittingBowler}
               className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3.5 rounded-xl disabled:opacity-40"
             >
-              Confirm Bowler
+              {isSubmittingBowler ? 'Setting Bowler...' : 'Confirm Bowler'}
             </button>
           </Drawer.Content>
         </Drawer.Portal>
