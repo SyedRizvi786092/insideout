@@ -181,9 +181,7 @@ export default function Scorecard({ innings, matchSettings }: ScorecardProps) {
                     {p.totalRuns}({p.totalBalls})
                   </p>
                   <p className="text-[10px] text-gray-500">
-                    {p.extras > 0 ? `Ext ${p.extras}` : `Wkt ${p.wicketNumber}`}
-                    {p.endReason === 'retired_hurt' && ' · ret.'}
-                    {p.endReason === null && ' · active'}
+                    Ext {p.extras}
                   </p>
                 </div>
                 <div className="flex-1 min-w-0 text-right">
