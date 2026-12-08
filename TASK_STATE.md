@@ -1,7 +1,7 @@
 # TASK_STATE.md — Cricket Scorer App
 
 ## 1. Current Objective
-Phase 5 — Batch 1 complete! Build passes, 61 tests pass. Next: Batch 2 (Event-Driven Batting Partnerships) and Batch 3 (Rapid-Tap Race Condition Fix).
+Phase 5 — Batches 1 & 2 complete! Build passes, 65 tests pass. Next: Batch 3 (Rapid-Tap Scoring Queue & Race Condition Fix).
 
 ---
 
@@ -49,14 +49,14 @@ Phase 5 — Batch 1 complete! Build passes, 61 tests pass. Next: Batch 2 (Event-
 
 ### Phase 5 — Post-Testing Critical Fixes & Refactors
 - [x] **Batch 1**: Run Out End strike placement (`runOutEnd`) + non-striker `battingCard` dismissal fix
-- [ ] **Batch 2**: Event-driven batting partnerships (`innings.partnerships[]`, lifecycle, extras/balls tracking, undo restoration, live `P'SHIP` display)
+- [x] **Batch 2**: Event-driven batting partnerships (`innings.partnerships[]`, lifecycle, extras/balls tracking, undo restoration, live `P'SHIP` display)
 - [ ] **Batch 3**: Race condition fix for rapid consecutive taps (FIFO scoring queue, authoritative working state, `legalBallsCount % 6` over completion, `matchStore` stable innings subscription, `ballSequence` sync)
 
 ---
 
 ## 3. Remaining Work
 - [x] Complete Phase 4 batches 1 through 9 in sequential micro-batches.
-- [ ] Complete Phase 5 batches 2 and 3 sequentially.
+- [ ] Complete Phase 5 batch 3.
 - [ ] Innings 2 transition & Match Completion flow (`InningsBreak` -> Innings 2 with `target` -> `Completed` via `determineMatchResult`).
 - [ ] **Deferred Lower-Priority Items** (To be tackled AFTER resolving Phase 5 bugs):
   - [ ] Phase D2–D4: Scorecard collapsible innings panels redesign (Cricbuzz-style), `matchStore` subscription to `innings2`, and passing both innings in `MatchViewPage`.
@@ -66,7 +66,7 @@ Phase 5 — Batch 1 complete! Build passes, 61 tests pass. Next: Batch 2 (Event-
 ---
 
 ## 4. Exact Next Step
-Proceed to **Phase 5 — Batch 2 (Event-Driven Batting Partnerships)** after verifying Batch 1.
+Proceed to **Phase 5 — Batch 3 (Rapid-Tap Scoring Queue & Race Condition Fix)** after verifying Batch 2.
 
 ---
 

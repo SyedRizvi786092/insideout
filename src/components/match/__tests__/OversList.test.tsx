@@ -63,6 +63,7 @@ function makeInnings(inningsNumber: 1 | 2, battingTeam: 'team1' | 'team2'): Inni
     battingCard: [],
     bowlingCard: [],
     fallOfWickets: [],
+    partnerships: [],
     status: InningsStatus.InProgress,
   };
 }

@@ -9,7 +9,7 @@ import { EMPTY_LIFETIME_STATS, MatchStatus, ExtraType, WicketType } from '@/type
 import type { ActiveBatsmanInfo, ActiveBowlerInfo, Player } from '@/types/cricket';
 import { cn } from '@/lib/utils';
 import { startMatch, updateMatch, getAllPlayers, createPlayer, updateInnings } from '@/lib/firestore-service';
-import { oversToString } from '@/lib/cricket';
+import { oversToString, createPartnershipEntry } from '@/lib/cricket';
 import Scorecard from '@/components/match/Scorecard';
 import OversList from '@/components/match/OversList';
 
@@ -240,6 +240,14 @@ function OpeningPlayersModal({
             playerName: bowlerPlayer.name,
             overs: 0, maidens: 0, runsConceded: 0, wickets: 0, economyRate: 0,
           },
+        ],
+        partnerships: [
+          createPartnershipEntry({
+            wicketNumber: 1,
+            batter1: strikerPlayer,
+            batter2: nonStrikerPlayer,
+            startTeamScore: 0,
+          }),
         ],
       });
 
@@ -705,9 +713,19 @@ export default function ScoringPage() {
   const { extrasConfig } = match.settings;
   const battingTeamName = currentInnings.battingTeam === 'team1' ? match.team1.name : match.team2.name;
 
-  // Partnership: rough estimate from current batsmen
-  const partnership = (match.striker?.runs ?? 0) + (match.nonStriker?.runs ?? 0);
-  const partnershipBalls = (match.striker?.balls ?? 0) + (match.nonStriker?.balls ?? 0);
+  // Event-driven active partnership (falls back to batter sum only for legacy matches without partnerships[])
+  const partnerships = currentInnings.partnerships ?? [];
+  const activePartnership = [...partnerships].reverse().find((p) => p.endReason === null);
+  const partnership = activePartnership
+    ? activePartnership.totalRuns
+    : partnerships.length === 0
+    ? (match.striker?.runs ?? 0) + (match.nonStriker?.runs ?? 0)
+    : 0;
+  const partnershipBalls = activePartnership
+    ? activePartnership.totalBalls
+    : partnerships.length === 0
+    ? (match.striker?.balls ?? 0) + (match.nonStriker?.balls ?? 0)
+    : 0;
 
   // Status line text
   const statusLine = match.currentInnings === 2 && match.score.target

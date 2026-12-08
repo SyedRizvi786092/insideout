@@ -313,6 +313,7 @@ export async function createInnings(
     battingCard: [],
     bowlingCard: [],
     fallOfWickets: [],
+    partnerships: [],
     status: InningsStatus.InProgress,
   };
   await setDoc(inningsRef, { ...innings, matchId });

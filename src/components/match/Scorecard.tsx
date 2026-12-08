@@ -160,6 +160,43 @@ export default function Scorecard({ innings, matchSettings }: ScorecardProps) {
           </div>
         </div>
       )}
+
+      {/* Partnerships */}
+      {(innings.partnerships?.length ?? 0) > 0 && (
+        <div className="bg-gray-900 border border-gray-800 rounded-xl overflow-hidden">
+          <div className="px-3 py-2 bg-gray-800/50 border-b border-gray-800">
+            <h3 className="text-sm font-semibold text-white">Partnerships</h3>
+          </div>
+          <div className="divide-y divide-gray-800/50">
+            {innings.partnerships.map((p, idx) => (
+              <div key={`${p.wicketNumber}-${idx}`} className="px-3 py-2 text-xs flex items-center justify-between gap-2">
+                <div className="flex-1 min-w-0">
+                  <p className="text-gray-300 truncate">{p.batter1Name}</p>
+                  <p className="text-[10px] text-gray-500">
+                    {p.batter1Runs}({p.batter1Balls})
+                  </p>
+                </div>
+                <div className="text-center shrink-0 px-2">
+                  <p className="text-white font-semibold">
+                    {p.totalRuns}({p.totalBalls})
+                  </p>
+                  <p className="text-[10px] text-gray-500">
+                    {p.extras > 0 ? `Ext ${p.extras}` : `Wkt ${p.wicketNumber}`}
+                    {p.endReason === 'retired_hurt' && ' · ret.'}
+                    {p.endReason === null && ' · active'}
+                  </p>
+                </div>
+                <div className="flex-1 min-w-0 text-right">
+                  <p className="text-gray-300 truncate">{p.batter2Name}</p>
+                  <p className="text-[10px] text-gray-500">
+                    {p.batter2Runs}({p.batter2Balls})
+                  </p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

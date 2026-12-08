@@ -1,5 +1,5 @@
 import { ExtraType, WicketType } from '../types/cricket';
-import type { MatchResult } from '../types/cricket';
+import type { MatchResult, PartnershipEntry } from '../types/cricket';
 
 /**
  * Convert legal ball count to overs format. E.g., 87 balls → 14.3.
@@ -235,4 +235,32 @@ export function resolveInningsTeams(
   const first = innings1BattingTeam ?? tossBatFirst;
   const second = innings2BattingTeam ?? (first === 'team1' ? 'team2' : 'team1');
   return { first, second };
+}
+
+/**
+ * Create a fresh, active partnership entry starting at 0 runs and 0 balls.
+ */
+export function createPartnershipEntry(params: {
+  wicketNumber: number;
+  batter1: { id: string; name: string };
+  batter2: { id: string; name: string };
+  startTeamScore: number;
+}): PartnershipEntry {
+  return {
+    wicketNumber: params.wicketNumber,
+    batter1Id: params.batter1.id,
+    batter1Name: params.batter1.name,
+    batter2Id: params.batter2.id,
+    batter2Name: params.batter2.name,
+    totalRuns: 0,
+    batter1Runs: 0,
+    batter2Runs: 0,
+    extras: 0,
+    batter1Balls: 0,
+    batter2Balls: 0,
+    totalBalls: 0,
+    startTeamScore: params.startTeamScore,
+    endTeamScore: null,
+    endReason: null,
+  };
 }

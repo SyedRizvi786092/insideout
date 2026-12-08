@@ -28,6 +28,7 @@ import {
   shouldRotateStrike,
   isInningsComplete,
   isLegalDelivery,
+  createPartnershipEntry,
 } from '@/lib/cricket';
 
 interface RecordBallParams {
@@ -136,6 +137,7 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
       bowlingCard: innings.bowlingCard.map(e => ({ ...e })),
       extras: { ...innings.extras },
       fallOfWickets: innings.fallOfWickets.map(e => ({ ...e })),
+      partnerships: (innings.partnerships || []).map(p => ({ ...p })),
     };
 
     const { ballSequence, currentOverBalls } = get();
@@ -318,6 +320,51 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
 
     const inningsComplete = isInningsComplete(newWickets, newLegalBallsCount, match.settings.totalOvers, match.settings.playersPerSide);
 
+    // Event-driven partnership update
+    const newPartnerships = (innings.partnerships || []).map((p) => ({ ...p }));
+    let activePartnershipIdx = -1;
+    for (let i = newPartnerships.length - 1; i >= 0; i--) {
+      if (newPartnerships[i].endReason === null) {
+        activePartnershipIdx = i;
+        break;
+      }
+    }
+    if (activePartnershipIdx === -1) {
+      // Defensive fallback for legacy matches started without partnerships[]
+      newPartnerships.push(
+        createPartnershipEntry({
+          wicketNumber: match.score.wickets + 1,
+          batter1: { id: match.striker.id, name: match.striker.name },
+          batter2: { id: match.nonStriker.id, name: match.nonStriker.name },
+          startTeamScore: match.score.runs,
+        }),
+      );
+      activePartnershipIdx = newPartnerships.length - 1;
+    }
+
+    const activePartnership = { ...newPartnerships[activePartnershipIdx] };
+    const extrasForPartnership = totalRuns - runsForBatsman;
+    activePartnership.totalRuns += totalRuns;
+    activePartnership.extras += extrasForPartnership;
+    if (activePartnership.batter1Id === match.striker.id) {
+      activePartnership.batter1Runs += runsForBatsman;
+      activePartnership.batter1Balls += ballsFacedForBatsman;
+    } else if (activePartnership.batter2Id === match.striker.id) {
+      activePartnership.batter2Runs += runsForBatsman;
+      activePartnership.batter2Balls += ballsFacedForBatsman;
+    }
+    if (isLegal) {
+      activePartnership.totalBalls += 1;
+    }
+    if (isWicket) {
+      activePartnership.endTeamScore = newTeamRuns;
+      activePartnership.endReason = 'wicket';
+    } else if (inningsComplete) {
+      activePartnership.endTeamScore = newTeamRuns;
+      activePartnership.endReason = 'innings_end';
+    }
+    newPartnerships[activePartnershipIdx] = activePartnership;
+
     // Determine surviving/empty crease slots after wicket
     let resultStriker: typeof nextStriker | null = nextStriker;
     let resultNonStriker: typeof nextNonStriker | null = nextNonStriker;
@@ -364,6 +411,7 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
       battingCard: newBattingCard,
       bowlingCard: newBowlingCard,
       fallOfWickets: newFallOfWickets,
+      partnerships: newPartnerships,
       status: inningsComplete ? InningsStatus.Completed : InningsStatus.InProgress,
     };
 
@@ -434,6 +482,7 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
       bowlingCard: previousState.bowlingCard,
       extras: previousState.extras,
       fallOfWickets: previousState.fallOfWickets,
+      ...(previousState.partnerships ? { partnerships: previousState.partnerships } : {}),
     };
 
     await undoBallWithUpdates(matchId, lastBall.id, lastBall.innings, matchRestore, inningsRestore);
@@ -480,7 +529,15 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
             }
           : entry,
       );
-      await updateInnings(matchId, innings.inningsNumber, { battingCard: updatedCard });
+      const updatedPartnerships = (innings.partnerships || []).map((p) =>
+        p.endReason === null
+          ? { ...p, endTeamScore: match.score.runs, endReason: 'retired_hurt' as const }
+          : p,
+      );
+      await updateInnings(matchId, innings.inningsNumber, {
+        battingCard: updatedCard,
+        partnerships: updatedPartnerships,
+      });
     }
 
     set({ showNewBatsmanModal: true });
@@ -512,6 +569,9 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
             strikeRate: 0,
           };
 
+    const nextStriker = isStrikerMissing ? activeBatsman : match.striker;
+    const nextNonStriker = !isStrikerMissing && !match.nonStriker ? activeBatsman : match.nonStriker;
+
     const updatedRetired = (match.retiredBatsmen || []).filter((id) => id !== player.id);
     const battingTeamKey = innings.battingTeam as 'team1' | 'team2';
     const currentTeamIds = match[battingTeamKey].playerIds;
@@ -520,8 +580,8 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
       : [...currentTeamIds, player.id];
 
     await updateMatch(matchId, {
-      striker: isStrikerMissing ? activeBatsman : match.striker,
-      nonStriker: !isStrikerMissing && !match.nonStriker ? activeBatsman : match.nonStriker,
+      striker: nextStriker,
+      nonStriker: nextNonStriker,
       retiredBatsmen: updatedRetired,
       [battingTeamKey]: {
         ...match[battingTeamKey],
@@ -529,31 +589,49 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
       },
     });
 
+    const inningsPatch: Partial<Innings> = {};
     if (existingCard && !existingCard.isOut) {
       if (existingCard.howOut !== 'not out') {
-        const updatedCard = innings.battingCard.map((b) =>
+        inningsPatch.battingCard = innings.battingCard.map((b) =>
           b.playerId === player.id ? { ...b, howOut: 'not out' } : b,
         );
-        await updateInnings(matchId, innings.inningsNumber, { battingCard: updatedCard });
       }
     } else if (!existingCard) {
-      await updateInnings(matchId, innings.inningsNumber, {
-        battingCard: [
-          ...innings.battingCard,
-          {
-            playerId: player.id,
-            playerName: player.name,
-            runs: 0,
-            balls: 0,
-            fours: 0,
-            sixes: 0,
-            strikeRate: 0,
-            isOut: false,
-            howOut: 'not out',
-            battingPosition: innings.battingCard.length + 1,
-          },
-        ],
-      });
+      inningsPatch.battingCard = [
+        ...innings.battingCard,
+        {
+          playerId: player.id,
+          playerName: player.name,
+          runs: 0,
+          balls: 0,
+          fours: 0,
+          sixes: 0,
+          strikeRate: 0,
+          isOut: false,
+          howOut: 'not out',
+          battingPosition: innings.battingCard.length + 1,
+        },
+      ];
+    }
+
+    // Start a brand-new partnership entry once both batters are at the crease
+    if (nextStriker && nextNonStriker) {
+      const updatedPartnerships = (innings.partnerships || []).map((p) =>
+        p.endReason === null ? { ...p, endTeamScore: match.score.runs, endReason: 'wicket' as const } : { ...p },
+      );
+      updatedPartnerships.push(
+        createPartnershipEntry({
+          wicketNumber: match.score.wickets + 1,
+          batter1: { id: nextStriker.id, name: nextStriker.name },
+          batter2: { id: nextNonStriker.id, name: nextNonStriker.name },
+          startTeamScore: match.score.runs,
+        }),
+      );
+      inningsPatch.partnerships = updatedPartnerships;
+    }
+
+    if (Object.keys(inningsPatch).length > 0) {
+      await updateInnings(matchId, innings.inningsNumber, inningsPatch);
     }
   },
 
