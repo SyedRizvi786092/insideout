@@ -581,6 +581,7 @@ export default function ScoringPage() {
           batsmanOutId,
           fielderId: fielderName.trim() || null,
           newBatsmanId: null,
+          ...(wicketType === WicketType.RunOut ? { runOutEnd } : {}),
         },
       });
     } catch (err: any) {
@@ -1162,7 +1163,11 @@ export default function ScoringPage() {
                     ))}
                   </div>
                   <p className="text-[10px] text-gray-600 mt-1">
-                    {runOutEnd === 'batting'
+                    {match.score.legalBallsCount % 6 === 5
+                      ? runOutEnd === 'batting'
+                        ? 'End of over: new batsman starts as non-striker'
+                        : 'End of over: new batsman takes the strike'
+                      : runOutEnd === 'batting'
                       ? 'New batsman takes the strike'
                       : 'New batsman is non-striker'}
                   </p>

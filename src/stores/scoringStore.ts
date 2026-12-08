@@ -268,10 +268,10 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
     }
 
     updateBattingCard(newStriker, isWicket && dismissal?.batsmanOutId === newStriker.id, howOut);
-    if (isWicket && dismissal?.batsmanOutId === nextNonStriker.id) {
+    if (isWicket && dismissal?.batsmanOutId === match.nonStriker.id) {
       // Non-striker is only out via run out; include fielder name if available
       const runOutText = dismissal.fielderId ? `Run Out (${dismissal.fielderId})` : 'Run Out';
-      updateBattingCard(nextNonStriker, true, runOutText);
+      updateBattingCard(match.nonStriker, true, runOutText);
     }
 
     const newBowlingCard = [...innings.bowlingCard];
@@ -318,6 +318,25 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
 
     const inningsComplete = isInningsComplete(newWickets, newLegalBallsCount, match.settings.totalOvers, match.settings.playersPerSide);
 
+    // Determine surviving/empty crease slots after wicket
+    let resultStriker: typeof nextStriker | null = nextStriker;
+    let resultNonStriker: typeof nextNonStriker | null = nextNonStriker;
+
+    if (isWicket && dismissal) {
+      if (dismissal.type === 'run_out' && dismissal.runOutEnd) {
+        const survivor =
+          dismissal.batsmanOutId === newStriker.id ? match.nonStriker : newStriker;
+        // Place at physical end first, then swap ends if the over just completed
+        const atBattingEnd = dismissal.runOutEnd === 'batting' ? null : survivor;
+        const atBowlingEnd = dismissal.runOutEnd === 'batting' ? survivor : null;
+        resultStriker = isEndOfOver ? atBowlingEnd : atBattingEnd;
+        resultNonStriker = isEndOfOver ? atBattingEnd : atBowlingEnd;
+      } else {
+        resultStriker = dismissal.batsmanOutId === nextStriker.id ? null : nextStriker;
+        resultNonStriker = dismissal.batsmanOutId === nextNonStriker.id ? null : nextNonStriker;
+      }
+    }
+
     // Build updates
     const matchUpdate: Partial<Match> = {
       score: {
@@ -329,8 +348,8 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
         requiredRunRate,
         target: match.score.target,
       },
-      striker: isWicket && dismissal?.batsmanOutId === nextStriker.id ? null : nextStriker,
-      nonStriker: isWicket && dismissal?.batsmanOutId === nextNonStriker.id ? null : nextNonStriker,
+      striker: resultStriker,
+      nonStriker: resultNonStriker,
       currentBowler: newBowler,
       recentBalls: isEndOfOver ? [] : newRecentBalls,
       lastBallId: ballId,

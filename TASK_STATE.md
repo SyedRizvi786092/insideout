@@ -1,7 +1,7 @@
 # TASK_STATE.md — Cricket Scorer App
 
 ## 1. Current Objective
-Phase 4 — All 9 batches complete! Build passes, 57 tests pass. Ready for Deferred Lower-Priority Items or next feature work.
+Phase 5 — Batch 1 complete! Build passes, 61 tests pass. Next: Batch 2 (Event-Driven Batting Partnerships) and Batch 3 (Rapid-Tap Race Condition Fix).
 
 ---
 
@@ -47,11 +47,18 @@ Phase 4 — All 9 batches complete! Build passes, 57 tests pass. Ready for Defer
 - [x] **Batch 8**: Bug #12 (Retired hurt player score preservation)
 - [x] **Batch 9**: Bug #2 (Toss toggle switch)
 
+### Phase 5 — Post-Testing Critical Fixes & Refactors
+- [x] **Batch 1**: Run Out End strike placement (`runOutEnd`) + non-striker `battingCard` dismissal fix
+- [ ] **Batch 2**: Event-driven batting partnerships (`innings.partnerships[]`, lifecycle, extras/balls tracking, undo restoration, live `P'SHIP` display)
+- [ ] **Batch 3**: Race condition fix for rapid consecutive taps (FIFO scoring queue, authoritative working state, `legalBallsCount % 6` over completion, `matchStore` stable innings subscription, `ballSequence` sync)
+
 ---
 
 ## 3. Remaining Work
 - [x] Complete Phase 4 batches 1 through 9 in sequential micro-batches.
-- [ ] **Deferred Lower-Priority Items** (To be tackled AFTER resolving Phase 4 bugs):
+- [ ] Complete Phase 5 batches 2 and 3 sequentially.
+- [ ] Innings 2 transition & Match Completion flow (`InningsBreak` -> Innings 2 with `target` -> `Completed` via `determineMatchResult`).
+- [ ] **Deferred Lower-Priority Items** (To be tackled AFTER resolving Phase 5 bugs):
   - [ ] Phase D2–D4: Scorecard collapsible innings panels redesign (Cricbuzz-style), `matchStore` subscription to `innings2`, and passing both innings in `MatchViewPage`.
   - [ ] Phase H2–H3: Google Sign-In linking for anonymous users (`authStore.linkWithGoogle` and banner in `MatchSetupPage`).
   - [ ] Deploy Firestore composite index (`firebase deploy --only firestore:indexes`).
@@ -59,7 +66,7 @@ Phase 4 — All 9 batches complete! Build passes, 57 tests pass. Ready for Defer
 ---
 
 ## 4. Exact Next Step
-Phase 4 is complete. Proceed to Phase D2–D4 (Scorecard collapsible innings panels & 2nd innings support) or Innings 2 transition / match completion flow once Batch 9 is verified.
+Proceed to **Phase 5 — Batch 2 (Event-Driven Batting Partnerships)** after verifying Batch 1.
 
 ---
 

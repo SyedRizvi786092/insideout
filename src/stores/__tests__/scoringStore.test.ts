@@ -782,4 +782,135 @@ describe('Scoring Store', () => {
       });
     });
   });
+
+  describe('run out end strike placement (Phase 5 Batch 1)', () => {
+    const inningsWithTwoBatters = (base: Innings): Innings => ({
+      ...base,
+      battingCard: [
+        ...base.battingCard,
+        {
+          playerId: 'p2',
+          playerName: 'Batsman 2',
+          runs: 0,
+          balls: 0,
+          fours: 0,
+          sixes: 0,
+          strikeRate: 0,
+          isOut: false,
+          howOut: 'not out',
+          battingPosition: 2,
+        },
+      ],
+    });
+
+    it('puts new batsman on strike when non-striker is run out at batting end (even with 0 runs)', async () => {
+      const { recordBallWithUpdates } = await import('@/lib/firestore-service');
+
+      await useScoringStore.getState().recordBall({
+        matchId: 'match_123',
+        match: mockMatch,
+        innings: inningsWithTwoBatters(mockInnings),
+        runsBat: 0,
+        extras: { type: null, runs: 0 },
+        isWicket: true,
+        dismissal: {
+          type: WicketType.RunOut,
+          batsmanOutId: 'p2',
+          fielderId: 'Jadeja',
+          newBatsmanId: null,
+          runOutEnd: 'batting',
+        },
+      });
+
+      const payload = (recordBallWithUpdates as any).mock.calls[0][0];
+      expect(payload.matchUpdate.striker).toBeNull();
+      expect(payload.matchUpdate.nonStriker.id).toBe('p1');
+      const p2Card = payload.inningsUpdate.battingCard.find((b: any) => b.playerId === 'p2');
+      expect(p2Card.isOut).toBe(true);
+      expect(p2Card.howOut).toBe('Run Out (Jadeja)');
+    });
+
+    it('keeps survivor on strike when striker is run out at bowling end after 1 run', async () => {
+      const { recordBallWithUpdates } = await import('@/lib/firestore-service');
+
+      await useScoringStore.getState().recordBall({
+        matchId: 'match_123',
+        match: mockMatch,
+        innings: inningsWithTwoBatters(mockInnings),
+        runsBat: 1,
+        extras: { type: null, runs: 0 },
+        isWicket: true,
+        dismissal: {
+          type: WicketType.RunOut,
+          batsmanOutId: 'p1',
+          fielderId: 'Kohli',
+          newBatsmanId: null,
+          runOutEnd: 'bowling',
+        },
+      });
+
+      const payload = (recordBallWithUpdates as any).mock.calls[0][0];
+      expect(payload.matchUpdate.striker.id).toBe('p2');
+      expect(payload.matchUpdate.nonStriker).toBeNull();
+      const p1Card = payload.inningsUpdate.battingCard.find((b: any) => b.playerId === 'p1');
+      expect(p1Card.isOut).toBe(true);
+      expect(p1Card.runs).toBe(1);
+      expect(p1Card.howOut).toBe('Run Out (Kohli)');
+    });
+
+    it('marks non-striker out on battingCard even when odd runs completed before run out', async () => {
+      const { recordBallWithUpdates } = await import('@/lib/firestore-service');
+
+      await useScoringStore.getState().recordBall({
+        matchId: 'match_123',
+        match: mockMatch,
+        innings: inningsWithTwoBatters(mockInnings),
+        runsBat: 1,
+        extras: { type: null, runs: 0 },
+        isWicket: true,
+        dismissal: {
+          type: WicketType.RunOut,
+          batsmanOutId: 'p2',
+          fielderId: 'Ali',
+          newBatsmanId: null,
+          runOutEnd: 'bowling',
+        },
+      });
+
+      const payload = (recordBallWithUpdates as any).mock.calls[0][0];
+      expect(payload.matchUpdate.striker.id).toBe('p1');
+      expect(payload.matchUpdate.striker.runs).toBe(1);
+      expect(payload.matchUpdate.nonStriker).toBeNull();
+      const p2Card = payload.inningsUpdate.battingCard.find((b: any) => b.playerId === 'p2');
+      expect(p2Card.isOut).toBe(true);
+      expect(p2Card.howOut).toBe('Run Out (Ali)');
+    });
+
+    it('swaps ends at end of over after placing runOutEnd', async () => {
+      const { recordBallWithUpdates } = await import('@/lib/firestore-service');
+      useScoringStore.setState({ currentOverBalls: 5, ballSequence: 6 });
+
+      await useScoringStore.getState().recordBall({
+        matchId: 'match_123',
+        match: { ...mockMatch, score: { ...mockMatch.score, legalBallsCount: 5 } },
+        innings: inningsWithTwoBatters(mockInnings),
+        runsBat: 1,
+        extras: { type: null, runs: 0 },
+        isWicket: true,
+        dismissal: {
+          type: WicketType.RunOut,
+          batsmanOutId: 'p2',
+          fielderId: null,
+          newBatsmanId: null,
+          runOutEnd: 'batting',
+        },
+      });
+
+      const payload = (recordBallWithUpdates as any).mock.calls[0][0];
+      // Out at batting end on ball 6 => end-of-over swap puts survivor (p1) on strike and new batsman at non-striker
+      expect(payload.matchUpdate.striker.id).toBe('p1');
+      expect(payload.matchUpdate.nonStriker).toBeNull();
+      expect(useScoringStore.getState().pendingNewBowler).toBe(true);
+    });
+  });
 });

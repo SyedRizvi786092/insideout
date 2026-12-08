@@ -283,6 +283,7 @@ export interface Dismissal {
   batsmanOutId: string;
   fielderId: string | null;    // for caught, run out, stumped
   newBatsmanId: string | null; // who comes in next
+  runOutEnd?: 'batting' | 'bowling'; // end at which a run out occurred
 }
 
 /** Snapshot of the match state BEFORE this ball was bowled (for undo) */
