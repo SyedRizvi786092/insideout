@@ -282,6 +282,10 @@ describe('ScoringPage Phase 6 Batch 2', () => {
 
     // Step through Innings 1 OpeningPlayersModal
     expect(screen.getByText('Who is the Striker?')).toBeTruthy();
+    // Let autoFocus 300ms scrollIntoView timer run cleanly under jsdom
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
     const input1 = screen.getByPlaceholderText('Enter player name...');
     fireEvent.change(input1, { target: { value: 'Alice' } });
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));

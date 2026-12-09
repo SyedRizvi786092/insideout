@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { Drawer } from 'vaul';
 import { ArrowLeft, Share2, Undo2, UserMinus, ArrowLeftRight, X, Trophy, Play, Eye, Home } from 'lucide-react';
@@ -89,6 +89,15 @@ function PlayerNameInput({
   autoFocus?: boolean;
 }) {
   const [focused, setFocused] = useState(false);
+  const focusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+      if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
+    };
+  }, []);
 
   // Exclude exact matches so the dropdown closes as soon as a suggestion is selected.
   const filtered = dbPlayers.filter(
@@ -105,9 +114,18 @@ function PlayerNameInput({
         onChange={(e) => onChange(e.target.value)}
         onFocus={(e) => {
           setFocused(true);
-          setTimeout(() => e.target.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 300);
+          const target = e.target;
+          if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+          focusTimerRef.current = setTimeout(() => {
+            if (typeof target.scrollIntoView === 'function') {
+              target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            }
+          }, 300);
         }}
-        onBlur={() => setTimeout(() => setFocused(false), 200)}
+        onBlur={() => {
+          if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
+          blurTimerRef.current = setTimeout(() => setFocused(false), 200);
+        }}
         placeholder={placeholder}
         autoFocus={autoFocus}
         className={cn(
