@@ -1,15 +1,20 @@
 import { useEffect, useState, useCallback } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { Drawer } from 'vaul';
-import { ArrowLeft, Share2, Undo2, UserMinus, ArrowLeftRight, X } from 'lucide-react';
+import { ArrowLeft, Share2, Undo2, UserMinus, ArrowLeftRight, X, Trophy, Play, Eye, Home } from 'lucide-react';
 import { useMatchStore } from '@/stores/matchStore';
 import { useScoringStore } from '@/stores/scoringStore';
 import { useAuthStore } from '@/stores/authStore';
 import { EMPTY_LIFETIME_STATS, MatchStatus, ExtraType, WicketType } from '@/types/cricket';
-import type { ActiveBatsmanInfo, ActiveBowlerInfo, Player } from '@/types/cricket';
+import type { ActiveBatsmanInfo, ActiveBowlerInfo, Innings, Match, Player } from '@/types/cricket';
 import { cn } from '@/lib/utils';
 import { startMatch, updateMatch, getAllPlayers, createPlayer, updateInnings } from '@/lib/firestore-service';
-import { oversToString, createPartnershipEntry } from '@/lib/cricket';
+import {
+  oversToString,
+  createPartnershipEntry,
+  resolveInningsTeams,
+  calculateRequiredRunRate,
+} from '@/lib/cricket';
 import Scorecard from '@/components/match/Scorecard';
 import OversList from '@/components/match/OversList';
 
@@ -138,8 +143,8 @@ function OpeningPlayersModal({
   onPlayerCreated,
 }: {
   isOpen: boolean;
-  match: any;
-  currentInnings: any;
+  match: Match;
+  currentInnings: Innings;
   onComplete: () => void;
   dbPlayers: Player[];
   onPlayerCreated: (player: Player) => void;
@@ -151,10 +156,22 @@ function OpeningPlayersModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
 
+  const isSecondInnings = currentInnings.inningsNumber === 2;
   const battingTeamName =
-    currentInnings?.battingTeam === 'team1' ? match.team1.name : match.team2.name;
+    currentInnings.battingTeam === 'team1' ? match.team1.name : match.team2.name;
   const bowlingTeamName =
-    currentInnings?.bowlingTeam === 'team1' ? match.team1.name : match.team2.name;
+    currentInnings.bowlingTeam === 'team1' ? match.team1.name : match.team2.name;
+
+  const activeTeamKey = step === 'bowler' ? currentInnings.bowlingTeam : currentInnings.battingTeam;
+  const activeTeamName = step === 'bowler' ? bowlingTeamName : battingTeamName;
+  const activeTeamIds = match[activeTeamKey].playerIds;
+  const quickPickPlayers = dbPlayers.filter((p) => {
+    if (!activeTeamIds.includes(p.id)) return false;
+    if (step === 'nonStriker' && p.name.trim().toLowerCase() === strikerName.trim().toLowerCase()) {
+      return false;
+    }
+    return true;
+  });
 
   const handleConfirm = async () => {
     if (step === 'striker') {
@@ -200,8 +217,8 @@ function OpeningPlayersModal({
       };
 
       // Add players to team's playerIds if not already there
-      const battingTeamKey = currentInnings.battingTeam as 'team1' | 'team2';
-      const bowlingTeamKey = currentInnings.bowlingTeam as 'team1' | 'team2';
+      const battingTeamKey = currentInnings.battingTeam;
+      const bowlingTeamKey = currentInnings.bowlingTeam;
       const battingIds = [...match[battingTeamKey].playerIds];
       const bowlingIds = [...match[bowlingTeamKey].playerIds];
 
@@ -209,16 +226,7 @@ function OpeningPlayersModal({
       if (!battingIds.includes(nonStrikerPlayer.id)) battingIds.push(nonStrikerPlayer.id);
       if (!bowlingIds.includes(bowlerPlayer.id)) bowlingIds.push(bowlerPlayer.id);
 
-      // Start the match: set status to Live, set active players
-      await startMatch(match.id, strikerInfo, nonStrikerInfo, bowlerInfo);
-
-      // Update team playerIds
-      await updateMatch(match.id, {
-        [battingTeamKey]: { ...match[battingTeamKey], playerIds: battingIds },
-        [bowlingTeamKey]: { ...match[bowlingTeamKey], playerIds: bowlingIds },
-      });
-
-      // D1 Fix: Add opening batsmen to innings battingCard immediately
+      // Write opening cards and partnership before marking status Live so live scoring sees initialized cards immediately
       await updateInnings(match.id, currentInnings.inningsNumber, {
         battingCard: [
           {
@@ -251,6 +259,14 @@ function OpeningPlayersModal({
         ],
       });
 
+      await updateMatch(match.id, {
+        [battingTeamKey]: { ...match[battingTeamKey], playerIds: battingIds },
+        [bowlingTeamKey]: { ...match[bowlingTeamKey], playerIds: bowlingIds },
+      });
+
+      await startMatch(match.id, strikerInfo, nonStrikerInfo, bowlerInfo);
+
+      setIsSubmitting(false);
       onComplete();
     } catch (err) {
       console.error('Failed to initialize match:', err);
@@ -268,6 +284,17 @@ function OpeningPlayersModal({
     <div className="fixed inset-0 bg-gray-950/95 z-50 flex items-end justify-center">
       <div className="bg-gray-900 rounded-t-2xl p-5 w-full max-w-lg max-h-[92dvh] overflow-y-auto">
         <div className="mx-auto w-12 h-1 rounded-full bg-gray-700 mb-4" />
+
+        {isSecondInnings && (
+          <div className="flex items-center justify-between bg-emerald-950/60 border border-emerald-700/40 rounded-lg px-3 py-1.5 mb-3 text-xs">
+            <span className="text-emerald-400 font-semibold uppercase tracking-wider">2nd Innings</span>
+            {match.score.target && (
+              <span className="text-gray-300">
+                Target: <span className="text-white font-bold">{match.score.target}</span>
+              </span>
+            )}
+          </div>
+        )}
 
         {/* Step indicator */}
         <div className="flex items-center gap-2 mb-4">
@@ -340,6 +367,29 @@ function OpeningPlayersModal({
           />
         </div>
 
+        {quickPickPlayers.length > 0 && (
+          <div className="mb-3">
+            <p className="text-[11px] text-gray-500 mb-1.5">{activeTeamName} players:</p>
+            <div className="flex flex-wrap gap-1.5">
+              {quickPickPlayers.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setCurrentName(p.name)}
+                  className={cn(
+                    'px-2.5 py-1 rounded-full text-xs border transition-colors',
+                    currentName.trim().toLowerCase() === p.name.toLowerCase()
+                      ? 'bg-emerald-600/20 border-emerald-500 text-emerald-300'
+                      : 'bg-gray-800 border-gray-700 text-gray-300 hover:bg-gray-700',
+                  )}
+                >
+                  {p.name}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {error && (
           <p className="text-sm text-red-400 mb-3">{error}</p>
         )}
@@ -351,9 +401,13 @@ function OpeningPlayersModal({
           className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3.5 rounded-xl disabled:opacity-40 transition-colors"
         >
           {isSubmitting
-            ? 'Starting Match...'
+            ? isSecondInnings
+              ? 'Starting 2nd Innings...'
+              : 'Starting Match...'
             : step === 'bowler'
-            ? 'Start Scoring'
+            ? isSecondInnings
+              ? 'Start 2nd Innings'
+              : 'Start Scoring'
             : 'Next'}
         </button>
 
@@ -377,13 +431,14 @@ export default function ScoringPage() {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const { match, currentInnings, loading, error, subscribeToMatch, clear } = useMatchStore();
+  const { match, innings1, innings2, currentInnings, loading, error, subscribeToMatch, clear } = useMatchStore();
   const {
     pendingNewBowler,
     undoDepth,
     recordBall,
     undoLastBall,
     syncBallSequence,
+    startSecondInnings,
     retireHurt,
     bringInBatsman,
     selectNewBowler,
@@ -418,6 +473,7 @@ export default function ScoringPage() {
   const [isSubmittingWicket, setIsSubmittingWicket] = useState(false);
   const [isSubmittingBatsman, setIsSubmittingBatsman] = useState(false);
   const [isSubmittingBowler, setIsSubmittingBowler] = useState(false);
+  const [isStartingSecondInnings, setIsStartingSecondInnings] = useState(false);
   const [newPlayerName, setNewPlayerName] = useState('');
   const [selectedRetiredId, setSelectedRetiredId] = useState<string | null>(null);
   const [newBowlerName, setNewBowlerName] = useState('');
@@ -449,13 +505,14 @@ export default function ScoringPage() {
     getAllPlayers().then(setDbPlayers).catch(() => {});
   }, []);
 
-  // Show init modal ONLY when match is in Setup state (before first ball).
+  // Show init modal ONLY when match is in Setup state (before first ball of current innings).
   // Do NOT use !match.striker here — that would reopen this modal after every wicket.
   useEffect(() => {
     if (match && !loading) {
-      setShowInitModal(match.status === MatchStatus.Setup);
+      const inningsAligned = !currentInnings || currentInnings.inningsNumber === match.currentInnings;
+      setShowInitModal(match.status === MatchStatus.Setup && inningsAligned);
     }
-  }, [match, loading]);
+  }, [match, loading, currentInnings]);
 
   // Auto-set batsmanOut to striker when wicket modal opens (for non-RunOut types)
   useEffect(() => {
@@ -516,8 +573,33 @@ export default function ScoringPage() {
     );
   }
 
-  // ── Can score? ────────────────────────────────────────────────────────────
-  const isReady = !!(match.striker && match.nonStriker && match.currentBowler && match.status === MatchStatus.Live);
+  // ── Permissions & Ready State ─────────────────────────────────────────────
+  const canScore = isScorer(match.scorerId);
+  const isReady = canScore && !!(match.striker && match.nonStriker && match.currentBowler && match.status === MatchStatus.Live);
+  const canUndo = canScore && undoDepth < 3 && !!match.lastBallId;
+
+  const handleStartSecondInnings = async () => {
+    if (!canScore || isStartingSecondInnings) return;
+    setScoringError('');
+    setIsStartingSecondInnings(true);
+    try {
+      await startSecondInnings(match.id, match, innings1 ?? currentInnings);
+    } catch (err: any) {
+      setScoringError(err?.message || 'Failed to start 2nd innings');
+    } finally {
+      setIsStartingSecondInnings(false);
+    }
+  };
+
+  const handleUndo = async () => {
+    if (!canUndo) return;
+    setScoringError('');
+    try {
+      await undoLastBall(match.id, match);
+    } catch (err: any) {
+      setScoringError(err?.message || 'Failed to undo last ball');
+    }
+  };
 
   // ── Handlers ──────────────────────────────────────────────────────────────
   const handleRun = async (runs: number) => {
@@ -713,24 +795,46 @@ export default function ScoringPage() {
     ? (match.striker?.balls ?? 0) + (match.nonStriker?.balls ?? 0)
     : 0;
 
-  // Status line text
-  const statusLine = match.currentInnings === 2 && match.score.target
-    ? `${battingTeamName} needs ${match.score.target - match.score.runs} runs in ${(match.settings.totalOvers * 6) - match.score.legalBallsCount} balls`
-    : null;
+  // Status line & innings summary helpers
+  const runsNeeded =
+    match.score.target !== null ? Math.max(0, match.score.target - match.score.runs) : 0;
+  const ballsRemaining = Math.max(0, match.settings.totalOvers * 6 - match.score.legalBallsCount);
+  const statusLine =
+    match.status === MatchStatus.Live &&
+    match.currentInnings === 2 &&
+    match.score.target &&
+    runsNeeded > 0
+      ? `${battingTeamName} needs ${runsNeeded} ${runsNeeded === 1 ? 'run' : 'runs'} in ${ballsRemaining} ${ballsRemaining === 1 ? 'ball' : 'balls'}`
+      : null;
+
+  const { first: inn1TeamKey, second: inn2TeamKey } = resolveInningsTeams(
+    match.toss,
+    innings1?.battingTeam ?? (currentInnings.inningsNumber === 1 ? currentInnings.battingTeam : null),
+    innings2?.battingTeam ?? (currentInnings.inningsNumber === 2 ? currentInnings.battingTeam : null),
+  );
+  const inn1TeamName = inn1TeamKey === 'team1' ? match.team1.name : match.team2.name;
+  const inn2TeamName = inn2TeamKey === 'team1' ? match.team1.name : match.team2.name;
+  const inn1Summary = innings1 ?? (currentInnings.inningsNumber === 1 ? currentInnings : null);
+  const inn2Summary = innings2 ?? (currentInnings.inningsNumber === 2 ? currentInnings : null);
+  const breakTarget = (inn1Summary?.totalRuns ?? match.score.runs) + 1;
+  const breakInitialRRR = calculateRequiredRunRate(breakTarget, 0, match.settings.totalOvers * 6);
 
   // ── Render ────────────────────────────────────────────────────────────────
   return (
     <div className="flex flex-col h-dvh bg-gray-950 text-white overflow-hidden select-none pb-16">
 
       {/* ── Opening Players Modal ──────────────────────────────── */}
-      <OpeningPlayersModal
-        isOpen={showInitModal}
-        match={match}
-        currentInnings={currentInnings}
-        dbPlayers={dbPlayers}
-        onPlayerCreated={handlePlayerCreated}
-        onComplete={() => setShowInitModal(false)}
-      />
+      {showInitModal && canScore && currentInnings.inningsNumber === match.currentInnings && (
+        <OpeningPlayersModal
+          key={currentInnings.inningsNumber}
+          isOpen={true}
+          match={match}
+          currentInnings={currentInnings}
+          dbPlayers={dbPlayers}
+          onPlayerCreated={handlePlayerCreated}
+          onComplete={() => setShowInitModal(false)}
+        />
+      )}
 
       {/* ── Custom Header ──────────────────────────────────────── */}
       <div className="bg-gray-900 border-b border-gray-800 px-4 h-12 flex items-center justify-between shrink-0">
@@ -773,7 +877,198 @@ export default function ScoringPage() {
       </div>
 
       {/* ══════════════════ LIVE TAB ══════════════════════════════ */}
-      {activeTab === 'live' && (
+      {activeTab === 'live' && match.status === MatchStatus.Completed && (
+        <div className="flex-1 overflow-y-auto px-4 py-4 flex flex-col gap-4">
+          {/* Match Result Banner */}
+          <div className="bg-emerald-950/50 border border-emerald-500/40 rounded-2xl p-5 text-center">
+            <div className="inline-flex items-center gap-1.5 bg-emerald-500/20 text-emerald-300 text-[11px] font-bold uppercase tracking-wider px-3 py-1 rounded-full mb-3">
+              <Trophy className="w-3.5 h-3.5" />
+              Match Completed
+            </div>
+            <h2 className="text-xl font-bold text-white">
+              {match.result?.resultText || 'Match Completed'}
+            </h2>
+          </div>
+
+          {/* Both Innings Summary */}
+          <div className="bg-gray-900 border border-gray-800 rounded-2xl divide-y divide-gray-800">
+            <div className="flex items-center justify-between px-4 py-3.5">
+              <div>
+                <p className="text-[10px] text-gray-500 uppercase tracking-wider">1st Innings</p>
+                <p className="text-sm font-semibold text-white">{inn1TeamName}</p>
+              </div>
+              <div className="text-right font-mono">
+                {inn1Summary ? (
+                  <p className="text-lg font-bold text-white">
+                    {inn1Summary.totalRuns}-{inn1Summary.totalWickets}
+                    <span className="text-xs text-gray-400 font-normal ml-1.5">
+                      ({oversToString(inn1Summary.totalOvers)} ov)
+                    </span>
+                  </p>
+                ) : (
+                  <p className="text-sm text-gray-400">
+                    {match.score.target ? `${match.score.target - 1}` : '—'}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between px-4 py-3.5">
+              <div>
+                <p className="text-[10px] text-gray-500 uppercase tracking-wider">2nd Innings</p>
+                <p className="text-sm font-semibold text-white">{inn2TeamName}</p>
+              </div>
+              <div className="text-right font-mono">
+                {inn2Summary ? (
+                  <p className="text-lg font-bold text-white">
+                    {inn2Summary.totalRuns}-{inn2Summary.totalWickets}
+                    <span className="text-xs text-gray-400 font-normal ml-1.5">
+                      ({oversToString(inn2Summary.totalOvers)} ov)
+                    </span>
+                  </p>
+                ) : (
+                  <p className="text-lg font-bold text-white">
+                    {match.score.runs}-{match.score.wickets}
+                    <span className="text-xs text-gray-400 font-normal ml-1.5">
+                      ({oversToString(match.score.overs)} ov)
+                    </span>
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {scoringError && (
+            <div className="bg-red-900/40 border border-red-700/40 rounded-lg px-3 py-2 text-xs text-red-300 flex items-center justify-between">
+              <span>{scoringError}</span>
+              <button onClick={() => setScoringError('')} className="ml-2 text-red-400 hover:text-white font-bold">×</button>
+            </div>
+          )}
+
+          {/* Post-match Actions */}
+          <div className="flex flex-col gap-2.5">
+            <button
+              onClick={() => setActiveTab('scorecard')}
+              className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3.5 rounded-xl transition-colors"
+            >
+              View Full Scorecard
+            </button>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                onClick={handleShare}
+                className="flex items-center justify-center gap-2 bg-gray-800 hover:bg-gray-700 text-gray-200 font-semibold py-3 rounded-xl text-sm transition-colors"
+              >
+                <Share2 className="w-4 h-4" />
+                Share Result
+              </button>
+              <button
+                onClick={() => navigate('/')}
+                className="flex items-center justify-center gap-2 bg-gray-800 hover:bg-gray-700 text-gray-200 font-semibold py-3 rounded-xl text-sm transition-colors"
+              >
+                <Home className="w-4 h-4" />
+                Back to Home
+              </button>
+            </div>
+
+            {canUndo && (
+              <button
+                onClick={handleUndo}
+                className="mt-1 flex items-center justify-center gap-2 border border-amber-600/40 bg-amber-950/30 hover:bg-amber-950/50 text-amber-300 font-medium py-2.5 rounded-xl text-xs transition-colors"
+              >
+                <Undo2 className="w-4 h-4" />
+                Undo Winning Ball
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'live' && match.status === MatchStatus.InningsBreak && (
+        <div className="flex-1 flex flex-col overflow-hidden">
+          {/* 1st Innings Final Score Hero */}
+          <div className="bg-gray-900 border-b border-gray-800 px-4 py-3 shrink-0">
+            <p className="text-xs text-gray-400 mb-0.5">{inn1TeamName} • 1st Innings</p>
+            <div className="flex items-end justify-between">
+              <p className="text-3xl font-bold text-white leading-none tracking-tight">
+                {inn1Summary?.totalRuns ?? match.score.runs}
+                <span className="text-gray-400 text-2xl">-{inn1Summary?.totalWickets ?? match.score.wickets}</span>
+                <span className="text-base text-gray-400 font-normal ml-2">
+                  ({oversToString(inn1Summary?.totalOvers ?? match.score.overs)})
+                </span>
+              </p>
+              <div className="text-right">
+                <p className="text-[10px] text-gray-500 uppercase tracking-wider">CRR</p>
+                <p className="text-sm font-bold text-emerald-400">{match.score.currentRunRate.toFixed(2)}</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex-1 overflow-y-auto px-4 py-5 flex flex-col gap-4 justify-center">
+            <div className="bg-amber-950/30 border border-amber-500/40 rounded-2xl p-5 text-center">
+              <span className="inline-block bg-amber-500/20 text-amber-300 text-[11px] font-bold uppercase tracking-wider px-3 py-1 rounded-full mb-3">
+                Innings Break
+              </span>
+              <h2 className="text-lg font-bold text-white mb-1">End of 1st Innings</h2>
+              <p className="text-sm text-gray-300 mb-4">
+                {inn1TeamName} scored {inn1Summary?.totalRuns ?? match.score.runs}/{inn1Summary?.totalWickets ?? match.score.wickets} ({oversToString(inn1Summary?.totalOvers ?? match.score.overs)} ov)
+              </p>
+              <div className="bg-gray-900/90 border border-gray-800 rounded-xl px-4 py-3">
+                <p className="text-xs text-gray-400 mb-0.5">Target for {inn2TeamName}</p>
+                <p className="text-2xl font-bold text-emerald-400">{breakTarget} runs</p>
+                <p className="text-xs text-gray-500 mt-1">
+                  in {match.settings.totalOvers} {match.settings.totalOvers === 1 ? 'over' : 'overs'}
+                  {breakInitialRRR !== null && ` • Req. RR ${breakInitialRRR.toFixed(2)}`}
+                </p>
+              </div>
+            </div>
+
+            {scoringError && (
+              <div className="bg-red-900/40 border border-red-700/40 rounded-lg px-3 py-2 text-xs text-red-300 flex items-center justify-between">
+                <span>{scoringError}</span>
+                <button onClick={() => setScoringError('')} className="ml-2 text-red-400 hover:text-white font-bold">×</button>
+              </div>
+            )}
+
+            <div className="flex flex-col gap-2.5">
+              {canScore ? (
+                <button
+                  onClick={handleStartSecondInnings}
+                  disabled={isStartingSecondInnings}
+                  className="w-full flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-4 rounded-xl disabled:opacity-50 transition-colors"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  {isStartingSecondInnings ? 'Starting 2nd Innings...' : 'Start 2nd Innings'}
+                </button>
+              ) : (
+                <div className="bg-gray-900 border border-gray-800 rounded-xl px-4 py-3 text-center text-sm text-gray-400 flex items-center justify-center gap-2">
+                  <Eye className="w-4 h-4 text-gray-500" />
+                  Waiting for 2nd innings to begin...
+                </div>
+              )}
+
+              <div className={cn('grid gap-2.5', canUndo ? 'grid-cols-2' : 'grid-cols-1')}>
+                {canUndo && (
+                  <button
+                    onClick={handleUndo}
+                    className="flex items-center justify-center gap-2 bg-gray-800 hover:bg-gray-700 text-gray-200 font-semibold py-3 rounded-xl text-sm transition-colors"
+                  >
+                    <Undo2 className="w-4 h-4" />
+                    Undo Last Ball
+                  </button>
+                )}
+                <button
+                  onClick={() => setActiveTab('scorecard')}
+                  className="flex items-center justify-center gap-2 bg-gray-800 hover:bg-gray-700 text-gray-200 font-semibold py-3 rounded-xl text-sm transition-colors"
+                >
+                  View Scorecard
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'live' && match.status !== MatchStatus.Completed && match.status !== MatchStatus.InningsBreak && (
         <div className="flex-1 flex flex-col overflow-hidden">
           {/* Status line */}
           {statusLine && (
@@ -801,14 +1096,29 @@ export default function ScoringPage() {
             {match.currentInnings === 2 && match.score.target && (
               <div className="flex justify-between mt-1.5 text-xs text-gray-400">
                 <span>Target: <span className="text-white font-semibold">{match.score.target}</span></span>
-                {match.score.requiredRunRate && (
+                {match.score.requiredRunRate !== null && match.score.requiredRunRate !== undefined && (
                   <span>RRR: <span className="text-yellow-400 font-semibold">{match.score.requiredRunRate.toFixed(2)}</span></span>
                 )}
               </div>
             )}
           </div>
 
-          {/* P'SHIP + Batsmen + Bowler */}
+          {match.status === MatchStatus.Setup ? (
+            <div className="flex-1 flex items-center justify-center px-6 text-center">
+              <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5 w-full max-w-sm">
+                <p className="text-sm font-semibold text-white mb-1">
+                  {match.currentInnings === 2 ? '2nd Innings Setup' : 'Match Setup'}
+                </p>
+                <p className="text-xs text-gray-400">
+                  {canScore
+                    ? 'Select opening striker, non-striker, and bowler to begin.'
+                    : `Waiting for scorer to select opening players for ${battingTeamName}...`}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* P'SHIP + Batsmen + Bowler */}
           <div className="bg-gray-900 border-b border-gray-800 px-4 py-2 shrink-0">
             {/* Partnership */}
             {match.striker && match.nonStriker && (
@@ -900,125 +1210,147 @@ export default function ScoringPage() {
             </div>
           )}
 
-          {/* ── Scoring Keypad ──────────────────────────────────── */}
-          <div className={cn(
-            'flex-1 flex flex-col gap-2 px-3 py-2 overflow-hidden min-h-0',
-            !isReady && 'opacity-40 pointer-events-none'
-          )}>
-            {/* Row 1: 0 1 2 3 */}
-            <div className="grid grid-cols-4 gap-2">
-              {[0, 1, 2, 3].map((r) => (
-                <button
-                  key={r}
-                  onClick={() => handleRun(r)}
-                  className="bg-gray-800 hover:bg-gray-700 active:bg-gray-600 active:scale-95 rounded-xl text-xl font-bold transition-transform h-14"
-                >
-                  {r}
-                </button>
-              ))}
-            </div>
+          {/* ── Scoring Keypad / Spectator Footer ───────────────── */}
+          {canScore ? (
+            <>
+              <div className={cn(
+                'flex-1 flex flex-col gap-2 px-3 py-2 overflow-hidden min-h-0',
+                !isReady && 'opacity-40 pointer-events-none'
+              )}>
+                {/* Row 1: 0 1 2 3 */}
+                <div className="grid grid-cols-4 gap-2">
+                  {[0, 1, 2, 3].map((r) => (
+                    <button
+                      key={r}
+                      onClick={() => handleRun(r)}
+                      className="bg-gray-800 hover:bg-gray-700 active:bg-gray-600 active:scale-95 rounded-xl text-xl font-bold transition-transform h-14"
+                    >
+                      {r}
+                    </button>
+                  ))}
+                </div>
 
-            {/* Row 2: 4 6 Wd Nb */}
-            <div className="grid grid-cols-4 gap-2">
-              <button
-                onClick={() => handleRun(4)}
-                className="bg-blue-900/40 hover:bg-blue-900/60 active:scale-95 border border-blue-600 text-blue-300 rounded-xl text-xl font-bold transition-transform h-14"
-              >
-                4
-              </button>
-              <button
-                onClick={() => handleRun(6)}
-                className="bg-violet-900/40 hover:bg-violet-900/60 active:scale-95 border border-violet-600 text-violet-300 rounded-xl text-xl font-bold transition-transform h-14"
-              >
-                6
-              </button>
-              {extrasConfig.widesEnabled ? (
-                <button
-                  onClick={() => handleExtraTap(ExtraType.Wide)}
-                  className="bg-orange-900/30 hover:bg-orange-900/50 active:scale-95 border border-orange-600 text-orange-300 rounded-xl text-base font-bold transition-transform h-14"
-                >
-                  Wd
-                </button>
-              ) : <div />}
-              {extrasConfig.noBallsEnabled ? (
-                <button
-                  onClick={() => handleExtraTap(ExtraType.NoBall)}
-                  className="bg-orange-900/30 hover:bg-orange-900/50 active:scale-95 border border-orange-600 text-orange-300 rounded-xl text-base font-bold transition-transform h-14"
-                >
-                  Nb
-                </button>
-              ) : <div />}
-            </div>
+                {/* Row 2: 4 6 Wd Nb */}
+                <div className="grid grid-cols-4 gap-2">
+                  <button
+                    onClick={() => handleRun(4)}
+                    className="bg-blue-900/40 hover:bg-blue-900/60 active:scale-95 border border-blue-600 text-blue-300 rounded-xl text-xl font-bold transition-transform h-14"
+                  >
+                    4
+                  </button>
+                  <button
+                    onClick={() => handleRun(6)}
+                    className="bg-violet-900/40 hover:bg-violet-900/60 active:scale-95 border border-violet-600 text-violet-300 rounded-xl text-xl font-bold transition-transform h-14"
+                  >
+                    6
+                  </button>
+                  {extrasConfig.widesEnabled ? (
+                    <button
+                      onClick={() => handleExtraTap(ExtraType.Wide)}
+                      className="bg-orange-900/30 hover:bg-orange-900/50 active:scale-95 border border-orange-600 text-orange-300 rounded-xl text-base font-bold transition-transform h-14"
+                    >
+                      Wd
+                    </button>
+                  ) : <div />}
+                  {extrasConfig.noBallsEnabled ? (
+                    <button
+                      onClick={() => handleExtraTap(ExtraType.NoBall)}
+                      className="bg-orange-900/30 hover:bg-orange-900/50 active:scale-95 border border-orange-600 text-orange-300 rounded-xl text-base font-bold transition-transform h-14"
+                    >
+                      Nb
+                    </button>
+                  ) : <div />}
+                </div>
 
-            {/* Row 3: Bye / Lb (only if enabled) */}
-            {(extrasConfig.byesEnabled || extrasConfig.legByesEnabled) && (
-              <div className="grid grid-cols-4 gap-2">
-                {extrasConfig.byesEnabled ? (
-                  <button
-                    onClick={() => handleExtraTap(ExtraType.Bye)}
-                    className="bg-yellow-900/30 hover:bg-yellow-900/50 active:scale-95 border border-yellow-600 text-yellow-300 rounded-xl text-base font-bold transition-transform h-14"
-                  >
-                    Bye
-                  </button>
-                ) : <div />}
-                {extrasConfig.legByesEnabled ? (
-                  <button
-                    onClick={() => handleExtraTap(ExtraType.LegBye)}
-                    className="bg-yellow-900/30 hover:bg-yellow-900/50 active:scale-95 border border-yellow-600 text-yellow-300 rounded-xl text-base font-bold transition-transform h-14"
-                  >
-                    Lb
-                  </button>
-                ) : <div />}
-                <div /><div />
+                {/* Row 3: Bye / Lb (only if enabled) */}
+                {(extrasConfig.byesEnabled || extrasConfig.legByesEnabled) && (
+                  <div className="grid grid-cols-4 gap-2">
+                    {extrasConfig.byesEnabled ? (
+                      <button
+                        onClick={() => handleExtraTap(ExtraType.Bye)}
+                        className="bg-yellow-900/30 hover:bg-yellow-900/50 active:scale-95 border border-yellow-600 text-yellow-300 rounded-xl text-base font-bold transition-transform h-14"
+                      >
+                        Bye
+                      </button>
+                    ) : <div />}
+                    {extrasConfig.legByesEnabled ? (
+                      <button
+                        onClick={() => handleExtraTap(ExtraType.LegBye)}
+                        className="bg-yellow-900/30 hover:bg-yellow-900/50 active:scale-95 border border-yellow-600 text-yellow-300 rounded-xl text-base font-bold transition-transform h-14"
+                      >
+                        Lb
+                      </button>
+                    ) : <div />}
+                    <div /><div />
+                  </div>
+                )}
+
+                {/* Wicket */}
+                <button
+                  onClick={toggleWicketModal}
+                  className="bg-red-600 hover:bg-red-700 active:bg-red-800 active:scale-95 rounded-xl font-bold text-lg transition-transform h-14 shrink-0"
+                >
+                  🔴 WICKET
+                </button>
               </div>
-            )}
 
-            {/* Wicket */}
-            <button
-              onClick={toggleWicketModal}
-              className="bg-red-600 hover:bg-red-700 active:bg-red-800 active:scale-95 rounded-xl font-bold text-lg transition-transform h-14 shrink-0"
-            >
-              🔴 WICKET
-            </button>
-          </div>
-
-          {/* ── Action Bar — Live tab only, flush above BottomNav ── */}
-          <div className="bg-gray-900 border-t border-gray-800 flex items-center justify-around px-4 py-2 shrink-0">
-            <button
-              onClick={() => isReady && undoDepth < 3 && match.lastBallId && undoLastBall(match.id, match)}
-              className={cn(
-                'flex flex-col items-center gap-0.5 py-1 px-3 transition-colors',
-                isReady && undoDepth < 3 && match.lastBallId
-                  ? 'text-gray-400 hover:text-white'
-                  : 'text-gray-700 cursor-not-allowed'
-              )}
-            >
-              <Undo2 className="w-5 h-5" />
-              <span className="text-[10px]">
-                {undoDepth >= 3 ? 'Undo (3/3)' : 'Undo'}
-              </span>
-            </button>
-            <button
-              onClick={() => isReady && swapBatsmen(match.id, match)}
-              className={cn(
-                'flex flex-col items-center gap-0.5 py-1 px-3 transition-colors',
-                isReady ? 'text-gray-400 hover:text-emerald-400' : 'text-gray-700'
-              )}
-            >
-              <ArrowLeftRight className="w-5 h-5" />
-              <span className="text-[10px]">Swap Strike</span>
-            </button>
-            <button
-              onClick={() => isReady && match.striker && retireHurt(match.id, match, match.striker.id, currentInnings)}
-              className={cn(
-                'flex flex-col items-center gap-0.5 py-1 px-3 transition-colors',
-                isReady ? 'text-gray-400 hover:text-amber-400' : 'text-gray-700'
-              )}
-            >
-              <UserMinus className="w-5 h-5" />
-              <span className="text-[10px]">Retire Hurt</span>
-            </button>
-          </div>
+              {/* ── Action Bar — Live tab only, flush above BottomNav ── */}
+              <div className="bg-gray-900 border-t border-gray-800 flex items-center justify-around px-4 py-2 shrink-0">
+                <button
+                  onClick={handleUndo}
+                  disabled={!isReady || !canUndo}
+                  className={cn(
+                    'flex flex-col items-center gap-0.5 py-1 px-3 transition-colors',
+                    isReady && canUndo
+                      ? 'text-gray-400 hover:text-white'
+                      : 'text-gray-700 cursor-not-allowed'
+                  )}
+                >
+                  <Undo2 className="w-5 h-5" />
+                  <span className="text-[10px]">
+                    {undoDepth >= 3 ? 'Undo (3/3)' : 'Undo'}
+                  </span>
+                </button>
+                <button
+                  onClick={() => isReady && swapBatsmen(match.id, match)}
+                  disabled={!isReady}
+                  className={cn(
+                    'flex flex-col items-center gap-0.5 py-1 px-3 transition-colors',
+                    isReady ? 'text-gray-400 hover:text-emerald-400' : 'text-gray-700'
+                  )}
+                >
+                  <ArrowLeftRight className="w-5 h-5" />
+                  <span className="text-[10px]">Swap Strike</span>
+                </button>
+                <button
+                  onClick={() => isReady && match.striker && retireHurt(match.id, match, match.striker.id, currentInnings)}
+                  disabled={!isReady || !match.striker}
+                  className={cn(
+                    'flex flex-col items-center gap-0.5 py-1 px-3 transition-colors',
+                    isReady ? 'text-gray-400 hover:text-amber-400' : 'text-gray-700'
+                  )}
+                >
+                  <UserMinus className="w-5 h-5" />
+                  <span className="text-[10px]">Retire Hurt</span>
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="flex-1 flex flex-col items-center justify-center px-6 text-center gap-3">
+              <div className="inline-flex items-center gap-2 bg-gray-900 border border-gray-800 rounded-full px-4 py-2 text-xs text-gray-400">
+                <Eye className="w-4 h-4 text-emerald-400" />
+                <span>Spectator View • Live updates automatically</span>
+              </div>
+              <button
+                onClick={() => setActiveTab('scorecard')}
+                className="text-xs font-semibold text-emerald-400 hover:text-emerald-300 underline"
+              >
+                View Scorecard
+              </button>
+            </div>
+          )}
+            </>
+          )}
         </div>
       )}
 
@@ -1039,7 +1371,7 @@ export default function ScoringPage() {
       {/* ══════════════════ MODALS ══════════════════════════════ */}
 
       {/* Extras Modal */}
-      <Drawer.Root open={showExtrasModal} onOpenChange={(open) => !open && setShowExtrasModal(false)}>
+      <Drawer.Root open={canScore && showExtrasModal} onOpenChange={(open) => !open && setShowExtrasModal(false)}>
         <Drawer.Portal>
           <Drawer.Overlay className="fixed inset-0 bg-black/70 z-40" />
           <Drawer.Content className="fixed bottom-0 left-0 right-0 bg-gray-900 rounded-t-2xl p-5 z-50">
@@ -1063,7 +1395,7 @@ export default function ScoringPage() {
       </Drawer.Root>
 
       {/* Wicket Modal */}
-      {showWicketModal && (
+      {canScore && showWicketModal && (
         <div
           className="fixed inset-0 bg-black/70 z-50 flex items-end"
           onClick={(e) => {
@@ -1225,7 +1557,7 @@ export default function ScoringPage() {
       )}
 
       {/* New Batsman Modal */}
-      {showNewBatsmanModal && (
+      {canScore && showNewBatsmanModal && (
         <div className="fixed inset-0 bg-black/70 z-50 flex items-end">
           <div className="w-full bg-gray-900 rounded-t-2xl p-5 max-h-[92dvh] overflow-y-auto">
             <div className="mx-auto w-12 h-1 rounded-full bg-gray-700 mb-4" />
@@ -1286,7 +1618,7 @@ export default function ScoringPage() {
       )}
 
       {/* New Bowler Modal */}
-      <Drawer.Root open={showNewBowlerModal} onOpenChange={(open) => !open && toggleNewBowlerModal()}>
+      <Drawer.Root open={canScore && showNewBowlerModal} onOpenChange={(open) => !open && toggleNewBowlerModal()}>
         <Drawer.Portal>
           <Drawer.Overlay className="fixed inset-0 bg-black/70 z-40" />
           <Drawer.Content className="fixed bottom-0 left-0 right-0 bg-gray-900 rounded-t-2xl p-5 z-50 max-h-[92dvh] overflow-y-auto">

@@ -1,7 +1,7 @@
 # TASK_STATE.md — Cricket Scorer App
 
 ## 1. Current Objective
-Phase 6 — Innings 2 Transition & Match Completion Flow (Batch 1 completed; ready for Batch 2). Build passes, 80 tests pass.
+Phase 6 — Innings 2 Transition & Match Completion Flow (Batch 2 completed; ready for Batch 3). Build passes, 84 tests pass.
 
 ---
 
@@ -54,7 +54,7 @@ Phase 6 — Innings 2 Transition & Match Completion Flow (Batch 1 completed; rea
 
 ### Phase 6 — Innings 2 Transition, Match Completion & Dual-Innings Flow
 - [x] **Batch 1**: Domain logic (`determineMatchResult` skip-toss fix, `isMatchComplete`), dual-innings `matchStore` (`innings1` + `innings2`), `scoringStore` state transitions (`InningsBreak`, `startSecondInnings`, `Completed`, undo across transitions)
-- [ ] **Batch 2**: `ScoringPage` Innings Break panel, Innings 2 `OpeningPlayersModal` reset/context, Match Result banner, undo recovery, spectator gating (`isScorer`)
+- [x] **Batch 2**: `ScoringPage` Innings Break panel, Innings 2 `OpeningPlayersModal` reset/context, Match Result banner, undo recovery, spectator gating (`isScorer`)
 - [ ] **Batch 3**: Collapsible 2-innings `Scorecard.tsx` panels, `OversList` Innings-2 sync, `HomePage`/`LivePage` route & badge cleanup, `HistoryPage`, dead `MatchViewPage` removal
 
 ---
@@ -70,7 +70,7 @@ Phase 6 — Innings 2 Transition & Match Completion Flow (Batch 1 completed; rea
 ---
 
 ## 4. Exact Next Step
-Implement **Phase 6 — Batch 2** (`ScoringPage` Innings Break panel, Innings 2 `OpeningPlayersModal` reset/context, Match Result banner, undo recovery, and spectator gating).
+Implement **Phase 6 — Batch 3** (Collapsible 2-innings `Scorecard.tsx` panels, `OversList` Innings-2 sync, `HomePage`/`LivePage` route & badge cleanup, `HistoryPage`, dead `MatchViewPage` removal).
 
 ---
 
