@@ -1,7 +1,7 @@
 # TASK_STATE.md — Cricket Scorer App
 
 ## 1. Current Objective
-Phase 6 — Innings 2 Transition & Match Completion Flow (Batch 2 completed; ready for Batch 3). Build passes, 84 tests pass.
+Phase 6 — Innings 2 Transition & Match Completion Flow completed (Batches 1–3 complete). Build passes, 92 tests pass. Ready for preview verification & Deferred Items (Google Sign-In linking / Firestore indexes deploy).
 
 ---
 
@@ -55,14 +55,14 @@ Phase 6 — Innings 2 Transition & Match Completion Flow (Batch 2 completed; rea
 ### Phase 6 — Innings 2 Transition, Match Completion & Dual-Innings Flow
 - [x] **Batch 1**: Domain logic (`determineMatchResult` skip-toss fix, `isMatchComplete`), dual-innings `matchStore` (`innings1` + `innings2`), `scoringStore` state transitions (`InningsBreak`, `startSecondInnings`, `Completed`, undo across transitions)
 - [x] **Batch 2**: `ScoringPage` Innings Break panel, Innings 2 `OpeningPlayersModal` reset/context, Match Result banner, undo recovery, spectator gating (`isScorer`)
-- [ ] **Batch 3**: Collapsible 2-innings `Scorecard.tsx` panels, `OversList` Innings-2 sync, `HomePage`/`LivePage` route & badge cleanup, `HistoryPage`, dead `MatchViewPage` removal
+- [x] **Batch 3**: Collapsible 2-innings `Scorecard.tsx` panels, `OversList` Innings-2 sync, `HomePage`/`LivePage` route & badge cleanup, `HistoryPage`, dead `MatchViewPage` removal
 
 ---
 
 ## 3. Remaining Work
 - [x] Complete Phase 4 batches 1 through 9 in sequential micro-batches.
 - [x] Complete Phase 5 batches 1 through 3 sequentially.
-- [ ] Complete Phase 6 batches 1 through 3 sequentially (covers Innings 2 transition, Match Completion, and Phase D2–D4 Scorecard redesign).
+- [x] Complete Phase 6 batches 1 through 3 sequentially (covers Innings 2 transition, Match Completion, and Phase D2–D4 Scorecard redesign).
 - [ ] **Deferred Lower-Priority Items** (To be tackled AFTER Phase 6):
   - [ ] Phase H2–H3: Google Sign-In linking for anonymous users (`authStore.linkWithGoogle` and banner in `MatchSetupPage`).
   - [ ] Deploy Firestore composite index (`firebase deploy --only firestore:indexes`).
@@ -70,7 +70,7 @@ Phase 6 — Innings 2 Transition & Match Completion Flow (Batch 2 completed; rea
 ---
 
 ## 4. Exact Next Step
-Implement **Phase 6 — Batch 3** (Collapsible 2-innings `Scorecard.tsx` panels, `OversList` Innings-2 sync, `HomePage`/`LivePage` route & badge cleanup, `HistoryPage`, dead `MatchViewPage` removal).
+Verify Phase 6 end-to-end (Innings 1 -> Innings Break -> Innings 2 -> Match Completion -> History & Spectator view) on the preview channel, then proceed to Deferred Lower-Priority Items (Phase H2–H3 Google Sign-In linking and `firestore:indexes` deployment).
 
 ---
 
@@ -80,5 +80,5 @@ Implement **Phase 6 — Batch 3** (Collapsible 2-innings `Scorecard.tsx` panels,
 - **Firebase Auth**: Anonymous auth for guests + Google sign-in. Match creator's `user.uid` is `scorerId`
 - **Unit Testing Standard**: Run `npm test` before declaring any feature or bug fix complete
 - **rawBowlerBalls(overs: number)**: Convert display format (e.g. 2.4) → raw ball count (e.g. 16). Internal to scoringStore.ts
-- **ScoringPage has its own header** — AppShell header is hidden on `/match/:matchId/score` route
-- **Scorecard.tsx still needs the collapsible panels redesign** — Phase D2 pending
+- **ScoringPage has its own header** — AppShell header is hidden on `/match/:matchId` route
+- **Scorecard.tsx supports collapsible 2-innings panels** — Phase D2–D4 completed

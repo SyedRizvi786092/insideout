@@ -6,18 +6,8 @@ import HomePage from '@/pages/HomePage';
 import MatchSetupPage from '@/pages/MatchSetupPage';
 import ScoringPage from '@/pages/ScoringPage';
 import LivePage from '@/pages/LivePage';
+import HistoryPage from '@/pages/HistoryPage';
 import { useAuthStore } from '@/stores/authStore';
-
-function HistoryPage() {
-  return (
-    <PageContainer>
-      <div className="rounded-xl bg-gray-900 border border-gray-800 p-6 text-center">
-        <h2 className="text-xl font-bold text-white mb-2">Match History</h2>
-        <p className="text-sm text-gray-400">Past matches and series will appear here.</p>
-      </div>
-    </PageContainer>
-  );
-}
 
 function ProfilePage() {
   return (

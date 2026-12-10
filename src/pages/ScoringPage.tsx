@@ -1375,7 +1375,13 @@ export default function ScoringPage() {
       {/* ══════════════════ SCORECARD TAB ════════════════════════ */}
       {activeTab === 'scorecard' && (
         <div className="flex-1 overflow-y-auto px-3 py-3">
-          <Scorecard innings={currentInnings} matchSettings={match.settings} />
+          <Scorecard
+            match={match}
+            innings1={innings1}
+            innings2={innings2}
+            innings={currentInnings}
+            matchSettings={match.settings}
+          />
         </div>
       )}
 

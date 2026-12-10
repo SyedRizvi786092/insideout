@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, act } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, act, fireEvent, cleanup } from '@testing-library/react';
 import OversList from '../OversList';
 import { resolveInningsTeams } from '@/lib/cricket';
 import { MatchStatus, InningsStatus, TossDecision } from '@/types/cricket';
@@ -111,6 +111,10 @@ describe('OversList', () => {
     inningsCallbacks.clear();
   });
 
+  afterEach(() => {
+    cleanup();
+  });
+
   it('resolves dynamic team labels from innings battingTeam even when toss is skipped', () => {
     expect(resolveInningsTeams(null, 'team2', null)).toEqual({ first: 'team2', second: 'team1' });
   });
@@ -145,5 +149,26 @@ describe('OversList', () => {
 
     expect(screen.getByText('10')).toBeTruthy();
     expect(screen.getByText('10-1')).toBeTruthy();
+  });
+
+  it('auto-syncs selectedInnings to 2 when match.currentInnings advances from 1 to 2 while preserving manual switching', async () => {
+    const { onInningsBallsSnapshot } = await import('@/lib/firestore-service');
+    const inn1Match = makeMatch({ currentInnings: 1, toss: null });
+    const { rerender } = render(<OversList matchId="match_1" match={inn1Match} />);
+
+    expect(onInningsBallsSnapshot).toHaveBeenLastCalledWith('match_1', 1, expect.any(Function), expect.any(Function));
+
+    // Advance match to Innings 2 while OversList stays mounted
+    const inn2Match = makeMatch({ currentInnings: 2, toss: null });
+    rerender(<OversList matchId="match_1" match={inn2Match} />);
+
+    expect(onInningsBallsSnapshot).toHaveBeenLastCalledWith('match_1', 2, expect.any(Function), expect.any(Function));
+
+    // User can still manually toggle back to 1st innings while in Innings 2 without being snapped back
+    fireEvent.click(screen.getByRole('button', { name: /1st inn/i }));
+    expect(onInningsBallsSnapshot).toHaveBeenLastCalledWith('match_1', 1, expect.any(Function), expect.any(Function));
+
+    rerender(<OversList matchId="match_1" match={makeMatch({ currentInnings: 2, score: { ...inn2Match.score, runs: 6 } })} />);
+    expect(onInningsBallsSnapshot).toHaveBeenLastCalledWith('match_1', 1, expect.any(Function), expect.any(Function));
   });
 });

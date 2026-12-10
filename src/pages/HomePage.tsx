@@ -2,98 +2,23 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuthStore } from '@/stores/authStore';
 import { onLiveMatchesSnapshot } from '@/lib/firestore-service';
-import { oversToString } from '@/lib/cricket';
 import type { Match } from '@/types/cricket';
 import PageContainer from '@/components/layout/PageContainer';
-import { Plus, Trophy, Zap, ChevronRight, ArrowRight } from 'lucide-react';
-
-function LiveMatchCard({
-  match,
-  canScore,
-}: {
-  match: Match;
-  canScore: boolean;
-}) {
-  const getBattingTeamName = () => {
-    if (!match.toss) return match.team1.name;
-    const battingFirst =
-      match.toss.decision === 'bat'
-        ? match.toss.winnerTeam
-        : match.toss.winnerTeam === 'team1'
-        ? 'team2'
-        : 'team1';
-    if (match.currentInnings === 1) {
-      return battingFirst === 'team1' ? match.team1.name : match.team2.name;
-    }
-    return battingFirst === 'team1' ? match.team2.name : match.team1.name;
-  };
-
-  return (
-    <div className="bg-gray-800/60 hover:bg-gray-800 border border-gray-700/80 rounded-xl p-3.5 transition-colors flex flex-col gap-2.5">
-      <div className="flex justify-between items-start">
-        <div className="flex items-center gap-2">
-          <span className="flex items-center gap-1 bg-red-500/20 text-red-400 text-[10px] font-bold px-2 py-0.5 rounded-full">
-            <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
-            LIVE
-          </span>
-          <span className="text-xs text-gray-400">
-            {match.settings.totalOvers} ov
-          </span>
-        </div>
-        <Link
-          to={`/match/${match.id}`}
-          className="text-xs text-gray-400 hover:text-white flex items-center gap-0.5"
-        >
-          View <ChevronRight className="w-3.5 h-3.5" />
-        </Link>
-      </div>
-
-      <div className="flex justify-between items-center">
-        <div>
-          <p className="text-sm font-semibold text-gray-200">
-            {match.team1.name} vs {match.team2.name}
-          </p>
-          <p className="text-base font-bold text-white mt-0.5">
-            {getBattingTeamName()}: {match.score.runs}/{match.score.wickets}
-            <span className="text-xs text-gray-400 font-normal ml-1">
-              ({oversToString(match.score.overs)} ov)
-            </span>
-          </p>
-        </div>
-        <div className="text-right">
-          <p className="text-[10px] text-gray-400 uppercase tracking-wider">CRR</p>
-          <p className="text-sm font-semibold text-emerald-400">
-            {match.score.currentRunRate.toFixed(2)}
-          </p>
-        </div>
-      </div>
-
-      {canScore && (
-        <div className="pt-2 border-t border-gray-700/60 flex gap-2">
-          <Link
-            to={`/match/${match.id}`}
-            className="flex-1 flex items-center justify-center gap-1 bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-1.5 rounded-lg text-xs transition-colors"
-          >
-            Resume Scoring <ArrowRight className="w-3.5 h-3.5" />
-          </Link>
-        </div>
-      )}
-    </div>
-  );
-}
+import { LiveMatchCard } from '@/components/match/MatchCard';
+import { Plus, Trophy, Zap, ChevronRight } from 'lucide-react';
 
 export default function HomePage() {
   const { user, isScorer } = useAuthStore();
   const [liveMatches, setLiveMatches] = useState<Match[]>([]);
-  const [activeMatchId, setActiveMatchId] = useState<string | null>(null);
+  const [activeMatchId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('cricket_active_match_id');
+    } catch {
+      return null;
+    }
+  });
 
   useEffect(() => {
-    try {
-      setActiveMatchId(localStorage.getItem('cricket_active_match_id'));
-    } catch {
-      // ignore
-    }
-
     const unsub = onLiveMatchesSnapshot((matches) => {
       setLiveMatches(matches);
     });
@@ -137,6 +62,7 @@ export default function HomePage() {
                   key={match.id}
                   match={match}
                   canScore={canScore}
+                  variant="home"
                 />
               );
             })}

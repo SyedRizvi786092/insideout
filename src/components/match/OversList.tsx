@@ -87,6 +87,13 @@ function groupByOver(
 
 export default function OversList({ matchId, match }: { matchId: string; match: Match }) {
   const [selectedInnings, setSelectedInnings] = useState<1 | 2>(match.currentInnings === 2 ? 2 : 1);
+  const [trackedCurrentInnings, setTrackedCurrentInnings] = useState<1 | 2>(match.currentInnings);
+
+  if (match.currentInnings !== trackedCurrentInnings) {
+    setTrackedCurrentInnings(match.currentInnings);
+    setSelectedInnings(match.currentInnings);
+  }
+
   const [ballsState, setBallsState] = useState<{ key: string; balls: Ball[]; error: boolean }>({
     key: '',
     balls: [],
