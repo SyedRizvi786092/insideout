@@ -255,6 +255,26 @@ export interface ExtrasBreakdown {
   total: number;
 }
 
+export type PartnershipEndReason = 'wicket' | 'retired_hurt' | 'innings_end';
+
+export interface PartnershipEntry {
+  wicketNumber: number;       // Wicket the team is batting for (1st, 2nd, etc.)
+  batter1Id: string;
+  batter1Name: string;
+  batter2Id: string;
+  batter2Name: string;
+  totalRuns: number;          // All team runs scored during this stand (bat + extras)
+  batter1Runs: number;        // Runs off the bat by batter1 in this stand
+  batter2Runs: number;        // Runs off the bat by batter2 in this stand
+  extras: number;             // Extra runs conceded during this stand
+  batter1Balls: number;       // Balls faced by batter1 in this stand (excl. wides)
+  batter2Balls: number;       // Balls faced by batter2 in this stand (excl. wides)
+  totalBalls: number;         // Legal deliveries bowled during this stand
+  startTeamScore: number;
+  endTeamScore: number | null;
+  endReason: PartnershipEndReason | null;
+}
+
 export interface Innings {
   inningsNumber: 1 | 2;
   matchId: string;
@@ -268,6 +288,7 @@ export interface Innings {
   battingCard: BattingCardEntry[];
   bowlingCard: BowlingCardEntry[];
   fallOfWickets: FallOfWicket[];
+  partnerships: PartnershipEntry[];
   status: InningsStatus;
 }
 
@@ -283,10 +304,12 @@ export interface Dismissal {
   batsmanOutId: string;
   fielderId: string | null;    // for caught, run out, stumped
   newBatsmanId: string | null; // who comes in next
+  runOutEnd?: 'batting' | 'bowling'; // end at which a run out occurred
 }
 
 /** Snapshot of the match state BEFORE this ball was bowled (for undo) */
 export interface PreviousState {
+  // Match-level snapshot
   runs: number;
   wickets: number;
   overs: number;
@@ -297,6 +320,14 @@ export interface PreviousState {
   nonStriker: ActiveBatsmanInfo;
   bowler: ActiveBowlerInfo;
   recentBalls: RecentBallDisplay[];
+  /** ID of the ball that existed before this ball — enables chaining undos */
+  previousBallId: string | null;
+  // Innings-level snapshot (needed to fully restore scorecard on undo)
+  battingCard: BattingCardEntry[];
+  bowlingCard: BowlingCardEntry[];
+  extras: ExtrasBreakdown;
+  fallOfWickets: FallOfWicket[];
+  partnerships?: PartnershipEntry[];
 }
 
 export interface Ball {
