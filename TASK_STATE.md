@@ -1,7 +1,7 @@
 # TASK_STATE.md — Cricket Scorer App
 
 ## 1. Current Objective
-Phase 6 — Innings 2 Transition & Match Completion Flow completed (Batches 1–3 complete). Build passes, 92 tests pass. Ready for preview verification & Deferred Items (Google Sign-In linking / Firestore indexes deploy).
+Phase 7 — Bug Fixes, UI Refinements & New Features (Batch 1 completed; ready for Batch 2). Build passes, 99 tests pass.
 
 ---
 
@@ -57,20 +57,28 @@ Phase 6 — Innings 2 Transition & Match Completion Flow completed (Batches 1–
 - [x] **Batch 2**: `ScoringPage` Innings Break panel, Innings 2 `OpeningPlayersModal` reset/context, Match Result banner, undo recovery, spectator gating (`isScorer`)
 - [x] **Batch 3**: Collapsible 2-innings `Scorecard.tsx` panels, `OversList` Innings-2 sync, `HomePage`/`LivePage` route & badge cleanup, `HistoryPage`, dead `MatchViewPage` removal
 
+### Phase 7 — Bug Fixes, UI Refinements & New Features
+- [x] **Batch 1** (Reqs 1, 3, 4): Deployed `(status ASC, updatedAt DESC)` Firestore composite index (`cricket-scorer-4926`) + `onError` listener support; fixed `c & b` self-caught wording (`formatCaughtDismissal`); prevented regular-match cross-team duplicate batsman entries (`hasBatsmanBatted`, strict text-input rejection + direct Retired Players resume action, `bringInBatsman` store guard)
+- [ ] **Batch 2** (Reqs 5, 6): Live tab scrolling, fixed Action Bar & compact 3-row keypad, migrate `NewBowlerModal` from `vaul Drawer.Root`
+- [ ] **Batch 3** (Req 2): Super Over tie resolution mechanism & unlimited alternating Super Overs
+- [ ] **Batch 4** (Req 8): `Change Bowler` button in Action Bar (pre-over correction + mid-over injury replacement)
+- [ ] **Batch 5** (Reqs 7, 9): First Innings toss banner + Fall of Wickets 3-column table UI redesign
+
 ---
 
 ## 3. Remaining Work
 - [x] Complete Phase 4 batches 1 through 9 in sequential micro-batches.
 - [x] Complete Phase 5 batches 1 through 3 sequentially.
 - [x] Complete Phase 6 batches 1 through 3 sequentially (covers Innings 2 transition, Match Completion, and Phase D2–D4 Scorecard redesign).
-- [ ] **Deferred Lower-Priority Items** (To be tackled AFTER Phase 6):
+- [ ] Complete Phase 7 batches 1 through 5 sequentially (Batch 1 complete; Batches 2–5 pending).
+- [ ] **Deferred Lower-Priority Items** (To be tackled AFTER Phase 7):
   - [ ] Phase H2–H3: Google Sign-In linking for anonymous users (`authStore.linkWithGoogle` and banner in `MatchSetupPage`).
-  - [ ] Deploy Firestore composite index (`firebase deploy --only firestore:indexes`).
+  - [x] Deploy Firestore composite index (`firebase deploy --only firestore:indexes`).
 
 ---
 
 ## 4. Exact Next Step
-Verify Phase 6 end-to-end (Innings 1 -> Innings Break -> Innings 2 -> Match Completion -> History & Spectator view) on the preview channel, then proceed to Deferred Lower-Priority Items (Phase H2–H3 Google Sign-In linking and `firestore:indexes` deployment).
+Implement **Phase 7 — Batch 2** (Req 5: Live tab vertical scrolling, fixed Action Bar above `BottomNav`, compact 3-row scoring keypad; Req 6: migrate `NewBowlerModal` from `vaul Drawer.Root` to fixed bottom-sheet `div`).
 
 ---
 

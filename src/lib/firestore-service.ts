@@ -228,21 +228,29 @@ export function onMatchSnapshot(
 /** Get all live matches */
 export function onLiveMatchesSnapshot(
   callback: (matches: Match[]) => void,
+  onError?: (error: Error) => void,
 ): Unsubscribe {
   const q = query(
     matchesCol,
     where('status', 'in', [MatchStatus.Setup, MatchStatus.Live, MatchStatus.InningsBreak]),
     orderBy('updatedAt', 'desc'),
   );
-  return onSnapshot(q, (snapshot) => {
-    const matches = snapshot.docs.map((d) => ({
-      id: d.id,
-      ...d.data(),
-      createdAt: toDate(d.data().createdAt),
-      updatedAt: toDate(d.data().updatedAt),
-    })) as Match[];
-    callback(matches);
-  });
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const matches = snapshot.docs.map((d) => ({
+        id: d.id,
+        ...d.data(),
+        createdAt: toDate(d.data().createdAt),
+        updatedAt: toDate(d.data().updatedAt),
+      })) as Match[];
+      callback(matches);
+    },
+    (error) => {
+      console.error('Error listening to live matches:', error);
+      onError?.(error);
+    },
+  );
 }
 
 /** Get completed matches (for history) */

@@ -14,6 +14,8 @@ import {
   createPartnershipEntry,
   resolveInningsTeams,
   calculateRequiredRunRate,
+  hasBatsmanBatted,
+  normalizePlayerName,
 } from '@/lib/cricket';
 import Scorecard from '@/components/match/Scorecard';
 import OversList from '@/components/match/OversList';
@@ -156,6 +158,8 @@ function OpeningPlayersModal({
   isOpen,
   match,
   currentInnings,
+  innings1,
+  innings2,
   onComplete,
   dbPlayers,
   onPlayerCreated,
@@ -163,6 +167,8 @@ function OpeningPlayersModal({
   isOpen: boolean;
   match: Match;
   currentInnings: Innings;
+  innings1?: Innings | null;
+  innings2?: Innings | null;
   onComplete: () => void;
   dbPlayers: Player[];
   onPlayerCreated: (player: Player) => void;
@@ -185,21 +191,52 @@ function OpeningPlayersModal({
   const activeTeamIds = match[activeTeamKey].playerIds;
   const quickPickPlayers = dbPlayers.filter((p) => {
     if (!activeTeamIds.includes(p.id)) return false;
-    if (step === 'nonStriker' && p.name.trim().toLowerCase() === strikerName.trim().toLowerCase()) {
+    if (
+      step !== 'bowler' &&
+      hasBatsmanBatted({
+        candidateName: p.name,
+        candidateId: p.id,
+        currentInnings,
+        innings1,
+        innings2,
+      })
+    ) {
+      return false;
+    }
+    if (step === 'nonStriker' && normalizePlayerName(p.name) === normalizePlayerName(strikerName)) {
       return false;
     }
     return true;
   });
 
+  const currentName = step === 'striker' ? strikerName : step === 'nonStriker' ? nonStrikerName : bowlerName;
+  const setCurrentName = step === 'striker' ? setStrikerName : step === 'nonStriker' ? setNonStrikerName : setBowlerName;
+
+  const inlineValidationError =
+    step !== 'bowler' && currentName.trim()
+      ? step === 'nonStriker' && normalizePlayerName(nonStrikerName) === normalizePlayerName(strikerName)
+        ? 'Non-striker must be different from striker'
+        : hasBatsmanBatted({
+            candidateName: currentName,
+            currentInnings,
+            innings1,
+            innings2,
+          })
+        ? 'This batsman has already batted in this match.'
+        : ''
+      : '';
+
   const handleConfirm = async () => {
+    if (inlineValidationError) return;
     if (step === 'striker') {
       if (!strikerName.trim()) return;
+      setError('');
       setStep('nonStriker');
       return;
     }
     if (step === 'nonStriker') {
       if (!nonStrikerName.trim()) return;
-      if (nonStrikerName.trim().toLowerCase() === strikerName.trim().toLowerCase()) {
+      if (normalizePlayerName(nonStrikerName) === normalizePlayerName(strikerName)) {
         setError('Non-striker must be different from striker');
         return;
       }
@@ -293,9 +330,6 @@ function OpeningPlayersModal({
     }
   };
 
-  const currentName = step === 'striker' ? strikerName : step === 'nonStriker' ? nonStrikerName : bowlerName;
-  const setCurrentName = step === 'striker' ? setStrikerName : step === 'nonStriker' ? setNonStrikerName : setBowlerName;
-
   if (!isOpen) return null;
 
   return (
@@ -378,11 +412,19 @@ function OpeningPlayersModal({
         <div className="mb-3">
           <PlayerNameInput
             value={currentName}
-            onChange={setCurrentName}
+            onChange={(val) => {
+              setCurrentName(val);
+              if (error) setError('');
+            }}
             placeholder="Enter player name..."
             dbPlayers={dbPlayers}
             autoFocus
           />
+          {(inlineValidationError || error) && (
+            <p className="text-sm text-red-400 mt-2" role="alert">
+              {inlineValidationError || error}
+            </p>
+          )}
         </div>
 
         {quickPickPlayers.length > 0 && (
@@ -393,7 +435,10 @@ function OpeningPlayersModal({
                 <button
                   key={p.id}
                   type="button"
-                  onClick={() => setCurrentName(p.name)}
+                  onClick={() => {
+                    setCurrentName(p.name);
+                    if (error) setError('');
+                  }}
                   className={cn(
                     'px-2.5 py-1 rounded-full text-xs border transition-colors',
                     currentName.trim().toLowerCase() === p.name.toLowerCase()
@@ -408,14 +453,10 @@ function OpeningPlayersModal({
           </div>
         )}
 
-        {error && (
-          <p className="text-sm text-red-400 mb-3">{error}</p>
-        )}
-
         <button
           onClick={handleConfirm}
           onKeyDown={(e) => e.key === 'Enter' && handleConfirm()}
-          disabled={isSubmitting || !currentName.trim()}
+          disabled={isSubmitting || !currentName.trim() || Boolean(inlineValidationError)}
           className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3.5 rounded-xl disabled:opacity-40 transition-colors"
         >
           {isSubmitting
@@ -493,7 +534,7 @@ export default function ScoringPage() {
   const [isSubmittingBowler, setIsSubmittingBowler] = useState(false);
   const [isStartingSecondInnings, setIsStartingSecondInnings] = useState(false);
   const [newPlayerName, setNewPlayerName] = useState('');
-  const [selectedRetiredId, setSelectedRetiredId] = useState<string | null>(null);
+  const [newBatsmanError, setNewBatsmanError] = useState('');
   const [newBowlerName, setNewBowlerName] = useState('');
   const [dbPlayers, setDbPlayers] = useState<Player[]>([]);
   const [showInitModal, setShowInitModal] = useState(false);
@@ -716,30 +757,40 @@ export default function ScoringPage() {
     setWicketType(WicketType.Bowled);
   };
 
+  const duplicateBatsmanError =
+    showNewBatsmanModal &&
+    newPlayerName.trim() &&
+    hasBatsmanBatted({
+      candidateName: newPlayerName,
+      currentInnings,
+      innings1,
+      innings2,
+      striker: match.striker,
+      nonStriker: match.nonStriker,
+    })
+      ? 'This batsman has already batted in this match.'
+      : '';
+
+  const eligibleNewBatsmanDbPlayers = dbPlayers.filter(
+    (p) =>
+      !hasBatsmanBatted({
+        candidateName: p.name,
+        candidateId: p.id,
+        currentInnings,
+        innings1,
+        innings2,
+        striker: match.striker,
+        nonStriker: match.nonStriker,
+      }),
+  );
+
   const confirmNewBatsman = async () => {
     const trimmed = newPlayerName.trim();
-    if (!trimmed || isSubmittingBatsman) return;
+    if (!trimmed || isSubmittingBatsman || duplicateBatsmanError) return;
+    setNewBatsmanError('');
     setIsSubmittingBatsman(true);
     try {
-      const retiredIds = match.retiredBatsmen || [];
-      const retiredCard =
-        (selectedRetiredId
-          ? currentInnings.battingCard.find(
-              (b) =>
-                b.playerId === selectedRetiredId &&
-                retiredIds.includes(b.playerId) &&
-                b.playerName.trim().toLowerCase() === trimmed.toLowerCase(),
-            )
-          : undefined) ??
-        currentInnings.battingCard.find(
-          (b) =>
-            retiredIds.includes(b.playerId) &&
-            b.playerName.trim().toLowerCase() === trimmed.toLowerCase(),
-        );
-
-      const player = retiredCard
-        ? { id: retiredCard.playerId, name: retiredCard.playerName }
-        : await resolvePlayer(trimmed, dbPlayers, handlePlayerCreated);
+      const player = await resolvePlayer(trimmed, dbPlayers, handlePlayerCreated);
 
       await bringInBatsman({
         matchId: match.id,
@@ -749,15 +800,43 @@ export default function ScoringPage() {
       });
 
       setNewPlayerName('');
-      setSelectedRetiredId(null);
+      setNewBatsmanError('');
 
       // Bug #10 fix: if over ended on the same ball as wicket, open bowler modal now
       if (pendingNewBowler) {
         clearPendingNewBowler();
         setTimeout(() => toggleNewBowlerModal(), 100);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to add batsman:', err);
+      setNewBatsmanError(err?.message || 'Failed to add batsman');
+    } finally {
+      setIsSubmittingBatsman(false);
+    }
+  };
+
+  const resumeRetiredBatsman = async (card: { playerId: string; playerName: string }) => {
+    if (isSubmittingBatsman) return;
+    setNewBatsmanError('');
+    setIsSubmittingBatsman(true);
+    try {
+      await bringInBatsman({
+        matchId: match.id,
+        match,
+        innings: currentInnings,
+        player: { id: card.playerId, name: card.playerName },
+      });
+
+      setNewPlayerName('');
+      setNewBatsmanError('');
+
+      if (pendingNewBowler) {
+        clearPendingNewBowler();
+        setTimeout(() => toggleNewBowlerModal(), 100);
+      }
+    } catch (err: any) {
+      console.error('Failed to resume retired batsman:', err);
+      setNewBatsmanError(err?.message || 'Failed to resume retired batsman');
     } finally {
       setIsSubmittingBatsman(false);
     }
@@ -848,6 +927,8 @@ export default function ScoringPage() {
           isOpen={true}
           match={match}
           currentInnings={currentInnings}
+          innings1={innings1}
+          innings2={innings2}
           dbPlayers={dbPlayers}
           onPlayerCreated={handlePlayerCreated}
           onComplete={() => setShowInitModal(false)}
@@ -1591,12 +1672,17 @@ export default function ScoringPage() {
                 value={newPlayerName}
                 onChange={(val) => {
                   setNewPlayerName(val);
-                  setSelectedRetiredId(null);
+                  if (newBatsmanError) setNewBatsmanError('');
                 }}
                 placeholder="Enter batsman's name..."
-                dbPlayers={dbPlayers}
+                dbPlayers={eligibleNewBatsmanDbPlayers}
                 autoFocus
               />
+              {(duplicateBatsmanError || newBatsmanError) && (
+                <p className="text-xs text-red-400 mt-1.5" role="alert">
+                  {duplicateBatsmanError || newBatsmanError}
+                </p>
+              )}
             </div>
             {(() => {
               const retiredCards = (match.retiredBatsmen || [])
@@ -1605,26 +1691,22 @@ export default function ScoringPage() {
               if (retiredCards.length === 0) return null;
               return (
                 <div className="mb-3">
-                  <p className="text-xs text-gray-500 mb-2">Retired players:</p>
+                  <p className="text-xs text-gray-500 mb-2">Retired players (tap to return to crease):</p>
                   {retiredCards.map((card) => (
                     <button
                       key={card.playerId}
                       type="button"
-                      onClick={() => {
-                        setNewPlayerName(card.playerName);
-                        setSelectedRetiredId(card.playerId);
-                      }}
-                      className={cn(
-                        'w-full text-left border rounded-lg px-4 py-2.5 text-amber-200 text-sm mb-1.5 transition-colors',
-                        selectedRetiredId === card.playerId
-                          ? 'bg-amber-900/50 border-amber-500'
-                          : 'bg-amber-900/20 border-amber-700/30 hover:bg-amber-900/40',
-                      )}
+                      disabled={isSubmittingBatsman}
+                      onClick={() => resumeRetiredBatsman(card)}
+                      className="w-full text-left border rounded-lg px-4 py-2.5 text-amber-200 text-sm mb-1.5 bg-amber-900/20 border-amber-700/30 hover:bg-amber-900/40 disabled:opacity-40 transition-colors flex items-center justify-between"
                     >
-                      {card.playerName}{' '}
-                      <span className="text-amber-400">
-                        ({card.runs} runs, {card.balls}b)
+                      <span>
+                        {card.playerName}{' '}
+                        <span className="text-amber-400">
+                          ({card.runs} runs, {card.balls}b)
+                        </span>
                       </span>
+                      <span className="text-xs font-semibold text-amber-300">Resume →</span>
                     </button>
                   ))}
                 </div>
@@ -1632,7 +1714,7 @@ export default function ScoringPage() {
             })()}
             <button
               onClick={confirmNewBatsman}
-              disabled={!newPlayerName.trim() || isSubmittingBatsman}
+              disabled={!newPlayerName.trim() || Boolean(duplicateBatsmanError) || isSubmittingBatsman}
               className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-3.5 rounded-xl disabled:opacity-40"
             >
               {isSubmittingBatsman ? 'Adding Batsman...' : 'Confirm Batsman'}

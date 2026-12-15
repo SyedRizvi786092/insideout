@@ -2087,4 +2087,102 @@ describe('Scoring Store', () => {
       );
     });
   });
+
+  // ─── Phase 7 Batch 1: Dismissal Wording & Duplicate Batsman Protection ─────
+
+  describe('Phase 7 Batch 1 — Caught & Bowled + Duplicate Batsman Guards', () => {
+    it('formats caught dismissal as "c & b BowlerName" when fielder matches current bowler (case/space-insensitive)', async () => {
+      const { recordBallWithUpdates } = await import('@/lib/firestore-service');
+
+      await useScoringStore.getState().recordBall({
+        matchId: 'match_123',
+        match: mockMatch,
+        innings: mockInnings,
+        runsBat: 0,
+        extras: { type: null, runs: 0 },
+        isWicket: true,
+        dismissal: {
+          type: WicketType.Caught,
+          batsmanOutId: 'p1',
+          fielderId: '  bowler 1 ',
+          newBatsmanId: null,
+        },
+      });
+
+      const payload = (recordBallWithUpdates as any).mock.calls[0][0];
+      const strikerCard = payload.inningsUpdate.battingCard.find((b: any) => b.playerId === 'p1');
+      expect(strikerCard.howOut).toBe('c & b Bowler 1');
+    });
+
+    it('blocks bringInBatsman from overwriting dismissed, active, or cross-innings regular batters', async () => {
+      const { updateMatch, updateInnings, getInnings } = await import('@/lib/firestore-service');
+
+      // 1) Already dismissed in current innings (matched by name case-insensitively)
+      const innWithOut: Innings = {
+        ...mockInnings,
+        battingCard: [
+          {
+            playerId: 'p_john',
+            playerName: 'John',
+            runs: 42,
+            balls: 29,
+            fours: 4,
+            sixes: 1,
+            strikeRate: 144.83,
+            isOut: true,
+            howOut: 'b Stark',
+            battingPosition: 1,
+          },
+        ],
+      };
+      const waitingMatch: Match = { ...mockMatch, striker: null };
+
+      await expect(
+        useScoringStore.getState().bringInBatsman({
+          matchId: 'match_123',
+          match: waitingMatch,
+          innings: innWithOut,
+          player: { id: 'p_john', name: ' john ' },
+        }),
+      ).rejects.toThrow('This batsman has already batted in this match.');
+
+      // 2) Already active at non-striker end
+      await expect(
+        useScoringStore.getState().bringInBatsman({
+          matchId: 'match_123',
+          match: waitingMatch,
+          innings: innWithOut,
+          player: { id: 'p2_alias', name: 'BATSMAN 2' },
+        }),
+      ).rejects.toThrow('This batsman has already batted in this match.');
+
+      // 3) Batted in Innings 1 while entering in regular Innings 2
+      (getInnings as any).mockResolvedValueOnce(innWithOut);
+      const inn2Match: Match = {
+        ...mockMatch,
+        currentInnings: 2,
+        striker: null,
+        nonStriker: { id: 'p4', name: 'Titan 2', runs: 5, balls: 4, fours: 1, sixes: 0, strikeRate: 125 },
+      };
+      const inn2: Innings = {
+        ...mockInnings,
+        inningsNumber: 2,
+        battingTeam: 'team2',
+        bowlingTeam: 'team1',
+        battingCard: [],
+      };
+
+      await expect(
+        useScoringStore.getState().bringInBatsman({
+          matchId: 'match_123',
+          match: inn2Match,
+          innings: inn2,
+          player: { id: 'p_john_copy', name: 'John' },
+        }),
+      ).rejects.toThrow('This batsman has already batted in this match.');
+
+      expect(updateMatch).not.toHaveBeenCalled();
+      expect(updateInnings).not.toHaveBeenCalled();
+    });
+  });
 });

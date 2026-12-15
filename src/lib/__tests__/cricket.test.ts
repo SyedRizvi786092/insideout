@@ -12,6 +12,8 @@ import {
   generateBallId,
   determineMatchResult,
   formatDismissal,
+  formatCaughtDismissal,
+  hasBatsmanBatted,
   getMaxWickets,
   isInningsComplete,
   isMatchComplete,
@@ -255,6 +257,87 @@ describe('Cricket Utility Functions', () => {
       expect(formatDismissal(WicketType.RunOut, 'Bumrah', 'Jadeja')).toBe('run out (Jadeja)');
       expect(formatDismissal(WicketType.Stumped, 'Ashwin', 'Dhoni')).toBe('st Dhoni b Ashwin');
       expect(formatDismissal(WicketType.HitWicket, 'Bumrah')).toBe('hit wicket b Bumrah');
+    });
+
+    it('formats caught by bowler as "c & b Bowler" regardless of case/whitespace', () => {
+      expect(formatDismissal(WicketType.Caught, 'John', 'John')).toBe('c & b John');
+      expect(formatDismissal(WicketType.Caught, 'John', '  john  ')).toBe('c & b John');
+      expect(formatDismissal(WicketType.Caught, 'John')).toBe('c & b John');
+      expect(formatCaughtDismissal('John', 'JOHN')).toBe('c & b John');
+      expect(formatCaughtDismissal('John', 'Steve')).toBe('c Steve b John');
+    });
+  });
+
+  describe('hasBatsmanBatted (Phase 7 Batch 1)', () => {
+    const inn1 = {
+      inningsNumber: 1,
+      battingCard: [
+        { playerId: 'p1', playerName: 'John' },
+        { playerId: 'p2', playerName: 'Alex' },
+      ],
+    };
+
+    it('detects trimmed, case-insensitive duplicates across current innings and active batters', () => {
+      expect(
+        hasBatsmanBatted({
+          candidateName: '  john  ',
+          currentInnings: inn1,
+          innings1: inn1,
+        }),
+      ).toBe(true);
+
+      expect(
+        hasBatsmanBatted({
+          candidateName: 'STARK',
+          currentInnings: inn1,
+          striker: { id: 'p3', name: 'Stark' },
+        }),
+      ).toBe(true);
+
+      expect(
+        hasBatsmanBatted({
+          candidateName: 'Warner',
+          currentInnings: inn1,
+          innings1: inn1,
+        }),
+      ).toBe(false);
+    });
+
+    it('enforces cross-team uniqueness in regular Innings 2 while allowing regular batters in Super Overs', () => {
+      const inn2 = { inningsNumber: 2, battingCard: [{ playerId: 'p4', playerName: 'Pat' }] };
+
+      expect(
+        hasBatsmanBatted({
+          candidateName: 'John',
+          currentInnings: inn2,
+          innings1: inn1,
+          innings2: inn2,
+        }),
+      ).toBe(true);
+
+      const superOverInn = {
+        inningsNumber: 3,
+        isSuperOver: true,
+        battingCard: [{ playerId: 'p4', playerName: 'Pat' }],
+      };
+
+      expect(
+        hasBatsmanBatted({
+          candidateName: 'John',
+          currentInnings: superOverInn,
+          innings1: inn1,
+          innings2: inn2,
+        }),
+      ).toBe(false);
+
+      expect(
+        hasBatsmanBatted({
+          candidateName: 'pat ',
+          currentInnings: superOverInn,
+          innings1: inn1,
+          innings2: inn2,
+        }),
+      ).toBe(true);
     });
   });
 

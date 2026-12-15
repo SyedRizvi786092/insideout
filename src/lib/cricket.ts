@@ -168,6 +168,25 @@ export function determineMatchResult(
 /**
  * Format dismissal text.
  */
+export function normalizePlayerName(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+/**
+ * Format caught dismissal text, collapsing to "c & b <bowler>" when the bowler takes the catch.
+ */
+export function formatCaughtDismissal(
+  bowlerName: string,
+  fielderName?: string | null,
+): string {
+  const trimmedBowler = bowlerName.trim();
+  const trimmedFielder = fielderName?.trim() || '';
+  if (!trimmedFielder || trimmedFielder.toLowerCase() === trimmedBowler.toLowerCase()) {
+    return `c & b ${trimmedBowler}`;
+  }
+  return `c ${trimmedFielder} b ${trimmedBowler}`;
+}
+
 export function formatDismissal(
   wicketType: WicketType,
   bowlerName: string,
@@ -178,7 +197,7 @@ export function formatDismissal(
     case WicketType.Bowled:
       return `b ${bowlerName}`;
     case WicketType.Caught:
-      return `c ${fName} b ${bowlerName}`;
+      return formatCaughtDismissal(bowlerName, fielderName);
     case WicketType.RunOut:
       return `run out (${fName})`;
     case WicketType.Stumped:
@@ -286,4 +305,56 @@ export function createPartnershipEntry(params: {
     endTeamScore: null,
     endReason: null,
   };
+}
+
+/**
+ * Determine whether a batsman has already entered play.
+ * Regular innings (1 & 2, non-Super Over) check across both innings to prevent
+ * a player from batting twice in the same regular match, while Super Overs scope
+ * uniqueness strictly to that Super Over innings.
+ */
+export function hasBatsmanBatted(params: {
+  candidateName: string;
+  candidateId?: string;
+  currentInnings: {
+    inningsNumber: number;
+    isSuperOver?: boolean;
+    battingCard: Array<{ playerId: string; playerName: string }>;
+  };
+  innings1?: {
+    battingCard: Array<{ playerId: string; playerName: string }>;
+  } | null;
+  innings2?: {
+    battingCard: Array<{ playerId: string; playerName: string }>;
+  } | null;
+  striker?: { id: string; name: string } | null;
+  nonStriker?: { id: string; name: string } | null;
+}): boolean {
+  const normalized = normalizePlayerName(params.candidateName);
+  if (!normalized && !params.candidateId) return false;
+
+  const matchesEntry = (id: string | undefined, name: string | undefined): boolean => {
+    if (params.candidateId && id && params.candidateId === id) return true;
+    if (normalized && name && normalizePlayerName(name) === normalized) return true;
+    return false;
+  };
+
+  if (params.striker && matchesEntry(params.striker.id, params.striker.name)) return true;
+  if (params.nonStriker && matchesEntry(params.nonStriker.id, params.nonStriker.name)) return true;
+
+  if (params.currentInnings.battingCard.some((b) => matchesEntry(b.playerId, b.playerName))) {
+    return true;
+  }
+
+  const isRegularMatch = !params.currentInnings.isSuperOver && params.currentInnings.inningsNumber <= 2;
+  if (isRegularMatch) {
+    if (params.innings1?.battingCard.some((b) => matchesEntry(b.playerId, b.playerName))) {
+      return true;
+    }
+    if (params.innings2?.battingCard.some((b) => matchesEntry(b.playerId, b.playerName))) {
+      return true;
+    }
+  }
+
+  return false;
 }

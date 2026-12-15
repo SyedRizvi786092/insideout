@@ -497,4 +497,167 @@ describe('ScoringPage Phase 6 Batch 2', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Back to Home' }));
     expect(within(screen.getByTestId('home-route')).getByText('Home')).toBeTruthy();
   });
+
+  it('rejects duplicate batsmen (active, out, retired, cross-innings) in text input while allowing direct retired resume', async () => {
+    const bringInSpy = vi.fn().mockResolvedValue(undefined);
+    useScoringStore.setState({
+      bringInBatsman: bringInSpy,
+      showNewBatsmanModal: true,
+    });
+
+    await act(async () => {
+      renderScoringPage();
+    });
+
+    const inn1 = makeInnings({
+      inningsNumber: 1,
+      battingTeam: 'team1',
+      bowlingTeam: 'team2',
+      battingCard: [
+        {
+          playerId: 'p_john',
+          playerName: 'John',
+          runs: 42,
+          balls: 29,
+          fours: 5,
+          sixes: 1,
+          strikeRate: 144.83,
+          isOut: true,
+          howOut: 'b Stark',
+          battingPosition: 1,
+        },
+        {
+          playerId: 'p2',
+          playerName: 'Bob',
+          runs: 10,
+          balls: 8,
+          fours: 1,
+          sixes: 0,
+          strikeRate: 125,
+          isOut: false,
+          howOut: 'not out',
+          battingPosition: 2,
+        },
+        {
+          playerId: 'p_sam',
+          playerName: 'Sam',
+          runs: 15,
+          balls: 10,
+          fours: 2,
+          sixes: 0,
+          strikeRate: 150,
+          isOut: false,
+          howOut: 'retired hurt',
+          battingPosition: 3,
+        },
+      ],
+    });
+
+    await act(async () => {
+      inningsCallbacks.get(1)?.(inn1);
+      matchCallback?.(
+        makeMatch({
+          status: MatchStatus.Live,
+          currentInnings: 1,
+          striker: null,
+          nonStriker: { id: 'p2', name: 'Bob', runs: 10, balls: 8, fours: 1, sixes: 0, strikeRate: 125 },
+          retiredBatsmen: ['p_sam'],
+        }),
+      );
+    });
+
+    const input = screen.getByPlaceholderText("Enter batsman's name...");
+    const confirmBtn = screen.getByRole('button', { name: 'Confirm Batsman' }) as HTMLButtonElement;
+
+    // 1) Dismissed batter duplicate (trimmed + case-insensitive)
+    fireEvent.change(input, { target: { value: '  JOHN ' } });
+    expect(screen.getByRole('alert').textContent).toBe('This batsman has already batted in this match.');
+    expect(confirmBtn.disabled).toBe(true);
+
+    // 2) Active non-striker duplicate
+    fireEvent.change(input, { target: { value: 'bob' } });
+    expect(screen.getByRole('alert').textContent).toBe('This batsman has already batted in this match.');
+    expect(confirmBtn.disabled).toBe(true);
+
+    // 3) Retired batter typed into text field is also blocked
+    fireEvent.change(input, { target: { value: 'sam' } });
+    expect(screen.getByRole('alert').textContent).toBe('This batsman has already batted in this match.');
+    expect(confirmBtn.disabled).toBe(true);
+
+    // 4) Changing to an unused name clears error & re-enables Confirm
+    fireEvent.change(input, { target: { value: 'Alex' } });
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(confirmBtn.disabled).toBe(false);
+
+    // 5) Clicking the Retired Players card resumes Sam directly via bringInBatsman
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Sam/i }));
+    });
+    expect(bringInSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        matchId: 'match_1',
+        player: { id: 'p_sam', name: 'Sam' },
+      }),
+    );
+  });
+
+  it('blocks Innings 1 batters from entering Innings 2 OpeningPlayersModal (cross-team regular match check)', async () => {
+    await act(async () => {
+      renderScoringPage();
+    });
+
+    const inn1 = makeInnings({
+      inningsNumber: 1,
+      battingTeam: 'team1',
+      bowlingTeam: 'team2',
+      status: InningsStatus.Completed,
+      battingCard: [
+        {
+          playerId: 'p1',
+          playerName: 'Alice',
+          runs: 30,
+          balls: 20,
+          fours: 3,
+          sixes: 0,
+          strikeRate: 150,
+          isOut: true,
+          howOut: 'b Charlie',
+          battingPosition: 1,
+        },
+      ],
+    });
+    const inn2Setup = makeInnings({
+      inningsNumber: 2,
+      battingTeam: 'team2',
+      bowlingTeam: 'team1',
+    });
+
+    await act(async () => {
+      inningsCallbacks.get(1)?.(inn1);
+      inningsCallbacks.get(2)?.(inn2Setup);
+      matchCallback?.(
+        makeMatch({
+          status: MatchStatus.Setup,
+          currentInnings: 2,
+          score: {
+            runs: 0,
+            wickets: 0,
+            overs: 0,
+            legalBallsCount: 0,
+            currentRunRate: 0,
+            requiredRunRate: 8,
+            target: 80,
+          },
+          striker: null,
+          nonStriker: null,
+          currentBowler: null,
+        }),
+      );
+    });
+
+    const input = screen.getByPlaceholderText('Enter player name...');
+    fireEvent.change(input, { target: { value: 'alice' } });
+    expect(screen.getByRole('alert').textContent).toBe('This batsman has already batted in this match.');
+    expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(true);
+  });
 });

@@ -29,7 +29,9 @@ import {
   calculateEconomyRate,
   formatOvers,
   formatBallDisplay,
+  formatCaughtDismissal,
   generateBallId,
+  normalizePlayerName,
   shouldRotateStrike,
   isInningsComplete,
   isLegalDelivery,
@@ -352,7 +354,7 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
             howOut = `b ${bowlerName}`;
             break;
           case 'caught':
-            howOut = fielderName ? `c ${fielderName} b ${bowlerName}` : `c & b ${bowlerName}`;
+            howOut = formatCaughtDismissal(bowlerName, fielderName);
             break;
           case 'stumped':
             howOut = fielderName ? `st ${fielderName} b ${bowlerName}` : `st b ${bowlerName}`;
@@ -811,9 +813,51 @@ export const useScoringStore = create<ScoringState>((set, get) => ({
       const match = resolved.match;
       const innings = resolved.innings ?? fallbackInnings;
 
+      const storeSnapshot = useMatchStore.getState();
+      const normalizedName = normalizePlayerName(player.name);
       const isStrikerMissing = !match.striker;
-      const existingCard = innings.battingCard.find((b) => b.playerId === player.id);
-      const isReturning = Boolean(existingCard && !existingCard.isOut);
+      const existingCard = innings.battingCard.find(
+        (b) =>
+          b.playerId === player.id ||
+          (normalizedName !== '' && normalizePlayerName(b.playerName) === normalizedName),
+      );
+      const isRetiredInMatch = Boolean(
+        existingCard &&
+          !existingCard.isOut &&
+          ((match.retiredBatsmen || []).includes(existingCard.playerId) ||
+            existingCard.howOut === 'retired hurt'),
+      );
+      const isReturning = isRetiredInMatch;
+
+      const isAlreadyAtCrease = [match.striker, match.nonStriker].some(
+        (b) =>
+          b &&
+          (b.id === player.id ||
+            (normalizedName !== '' && normalizePlayerName(b.name) === normalizedName)),
+      );
+      if (isAlreadyAtCrease) {
+        throw new Error('This batsman has already batted in this match.');
+      }
+
+      if (existingCard && !isReturning) {
+        throw new Error('This batsman has already batted in this match.');
+      }
+
+      if (!existingCard && innings.inningsNumber <= 2) {
+        const otherInnings =
+          innings.inningsNumber === 1
+            ? storeSnapshot.innings2
+            : storeSnapshot.innings1 ?? (await getInnings(matchId, 1));
+        if (
+          otherInnings?.battingCard.some(
+            (b) =>
+              b.playerId === player.id ||
+              (normalizedName !== '' && normalizePlayerName(b.playerName) === normalizedName),
+          )
+        ) {
+          throw new Error('This batsman has already batted in this match.');
+        }
+      }
 
       const activeBatsman =
         isReturning && existingCard
